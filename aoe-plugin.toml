@@ -1,0 +1,81 @@
+id = "io.cwrau.gatekeeper"
+name = "Gatekeeper"
+version = "0.1.0"
+api_version = 15
+aoe_version = ">=1.11.0, <2.0.0"
+description = "Routes a sandboxed session's MCP servers through gatekeeper-mcp so credentials stay on the host and tool calls follow its approval policy."
+
+# runtime.worker - required for any worker plugin.
+# mcp.rewrite    - serves the hook. The worker receives each sandboxed
+#                  session's resolved MCP server definitions INCLUDING secret
+#                  env and header values. They go only to gatekeeper's admin
+#                  unix socket; they are never logged and never returned to
+#                  the host.
+capabilities = ["runtime.worker", "mcp.rewrite"]
+
+[runtime]
+kind = "command"
+command = [".aoe-build/gatekeeper-worker"]
+
+[[runtime.build]]
+command = ["go", "build", "-o", ".aoe-build/gatekeeper-worker", "./cmd/gatekeeper-worker"]
+platforms = ["linux", "macos"]
+
+[hooks.mcp_rewrite]
+applies_to = "sandbox"
+timeout_ms = 10000
+# Runs after any plugin that injects servers, so their servers get proxied too.
+order = 1000
+
+[[settings]]
+key = "gateway_url"
+label = "Gateway URL"
+description = "How the sandbox reaches gatekeeper. For podman/docker on the same host: http://host.containers.internal:8787"
+type = "string"
+default = "http://host.containers.internal:8787"
+
+[[settings]]
+key = "admin_socket"
+label = "Admin socket"
+description = "gatekeeper's admin unix socket on the host. Empty means $XDG_RUNTIME_DIR/gatekeeper/admin.sock."
+type = "string"
+default = ""
+
+[[settings]]
+key = "profile"
+label = "Policy profile"
+description = "gatekeeper policy profile for the sessions this plugin registers. Empty means gatekeeper's default."
+type = "string"
+default = ""
+
+[[settings]]
+key = "session_expiry_hours"
+label = "Session expiry (hours)"
+description = "Lifetime of each registered gatekeeper session (max 720). A fresh one is registered on every launch and resume and the previous one is revoked."
+type = "integer"
+min = 1
+max = 720
+default = 720
+
+[[settings]]
+key = "rules"
+label = "Server rules"
+description = "Ordered, first match wins. proxy (default for servers matching no rule): gatekeeper runs the server on the host. passthrough: the sandbox keeps the server as AoE resolved it (use only for path-based servers without secrets, such as a filesystem MCP). drop: removed from the sandbox."
+type = "object_list"
+min_items = 0
+max_items = 50
+
+[[settings.fields]]
+key = "match"
+label = "Server name glob"
+description = "Case-sensitive glob on the MCP server name. * matches any characters, ? one."
+type = "string"
+required = true
+
+[[settings.fields]]
+key = "mode"
+label = "Mode"
+description = "proxy, passthrough or drop"
+type = "select"
+required = true
+options = ["proxy", "passthrough", "drop"]
