@@ -1,0 +1,135 @@
+// Package service orchestrates one mcp.rewrite call: plan, register a fresh
+// gatekeeper session, register upstreams, revoke the previous sessions, answer.
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/gkclient"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/pathmap"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rewrite"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rules"
+)
+
+// cleanupTimeout bounds the calls made after a successful Register, which must
+// complete even if the hook context was cancelled.
+const cleanupTimeout = 5 * time.Second
+
+// Gatekeeper is the subset of the gatekeeper admin API the service needs.
+type Gatekeeper interface {
+	Register(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration) (id, token string, err error)
+	SetUpstreams(ctx context.Context, id string, defs map[string]rewrite.Server) error
+	List(ctx context.Context) ([]gkclient.Session, error)
+	Revoke(ctx context.Context, id string) error
+}
+
+// Settings are the per-call plugin settings.
+type Settings struct {
+	GatewayURL string
+	Profile    string
+	Expiry     time.Duration
+	Rules      []rules.Rule
+}
+
+// Service implements the mcp.rewrite hook.
+type Service struct {
+	gk       Gatekeeper
+	settings func(context.Context) (Settings, error)
+	logger   *slog.Logger
+
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+// New builds a Service.
+func New(gk Gatekeeper, settings func(context.Context) (Settings, error), logger *slog.Logger) *Service {
+	return &Service{gk: gk, settings: settings, logger: logger, locks: map[string]*sync.Mutex{}}
+}
+
+func (s *Service) lockFor(id string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.locks[id]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.locks[id] = l
+	}
+	return l
+}
+
+func label(sessionID string) string { return "aoe:" + sessionID }
+
+// Rewrite is the jsonrpc.Handler for mcp.rewrite. Every error path leaves the
+// host to forward zero servers; nothing here ever returns an original server.
+// Returned errors travel to the host verbatim and must stay secret-free.
+func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, error) {
+	var req rewrite.Request
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, errors.New("invalid mcp.rewrite request")
+	}
+	if req.SessionID == "" {
+		return nil, errors.New("mcp.rewrite request has no session_id")
+	}
+	if !req.Sandboxed {
+		return nil, errors.New("gatekeeper plugin only serves sandboxed sessions")
+	}
+	cfg, err := s.settings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("plugin settings: %w", err)
+	}
+	plan, err := rewrite.MakePlan(req, cfg.Rules)
+	if err != nil {
+		return nil, err
+	}
+	var mounts []pathmap.Mount
+	if req.Sandbox != nil {
+		mounts = req.Sandbox.Mounts
+	}
+	paths, err := pathmap.Pairs(mounts)
+	if err != nil {
+		return nil, err
+	}
+
+	l := s.lockFor(req.SessionID)
+	l.Lock()
+	defer l.Unlock()
+
+	existing, err := s.gk.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list gatekeeper sessions: %w", err)
+	}
+	var old []string
+	for _, sess := range existing {
+		if sess.Label == label(req.SessionID) {
+			old = append(old, sess.ID)
+		}
+	}
+	id, token, err := s.gk.Register(ctx, label(req.SessionID), cfg.Profile, paths, cfg.Expiry)
+	if err != nil {
+		return nil, fmt.Errorf("register gatekeeper session: %w", err)
+	}
+
+	// From here on a session exists; finish cleanup even if ctx is cancelled.
+	ctx2, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+
+	if err := s.gk.SetUpstreams(ctx, id, plan.Upstreams); err != nil {
+		if rerr := s.gk.Revoke(ctx2, id); rerr != nil {
+			s.logger.Warn("revoke unused gatekeeper session", "session", id)
+		}
+		return nil, fmt.Errorf("register upstreams: %w", err)
+	}
+	for _, oldID := range old {
+		if err := s.gk.Revoke(ctx2, oldID); err != nil {
+			s.logger.Warn("revoke previous gatekeeper session", "session", oldID)
+		}
+	}
+	s.logger.Info("mcp.rewrite", "aoe_session", req.SessionID, "proxied", plan.Proxied, "dropped", plan.Dropped)
+	return plan.Response(cfg.GatewayURL, token), nil
+}

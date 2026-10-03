@@ -1,0 +1,314 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/gkclient"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/pathmap"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rewrite"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rules"
+)
+
+type fakeGK struct {
+	mu          sync.Mutex
+	calls       []string
+	sessions    []gkclient.Session
+	nextID      int
+	failSet     error
+	failRevoke  error
+	failList    error
+	lastPaths   []pathmap.Pair
+	lastDefs    map[string]rewrite.Server
+	lastProfile string
+	lastExpiry  time.Duration
+	active      map[string]bool
+}
+
+func newFake() *fakeGK { return &fakeGK{active: map[string]bool{}} }
+
+func (f *fakeGK) rec(s string) { f.calls = append(f.calls, s) }
+
+func (f *fakeGK) Register(_ context.Context, label, profile string, paths []pathmap.Pair, exp time.Duration) (string, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	id := fmt.Sprintf("new%d", f.nextID)
+	f.rec("register:" + label)
+	f.sessions = append(f.sessions, gkclient.Session{ID: id, Label: label})
+	f.active[id] = true
+	f.lastPaths, f.lastProfile, f.lastExpiry = paths, profile, exp
+	return id, "tok-" + id, nil
+}
+func (f *fakeGK) SetUpstreams(_ context.Context, id string, defs map[string]rewrite.Server) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rec("set:" + id)
+	f.lastDefs = defs
+	return f.failSet
+}
+func (f *fakeGK) List(context.Context) ([]gkclient.Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rec("list")
+	return append([]gkclient.Session(nil), f.sessions...), f.failList
+}
+func (f *fakeGK) Revoke(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rec("revoke:" + id)
+	delete(f.active, id)
+	var keep []gkclient.Session
+	for _, s := range f.sessions {
+		if s.ID != id {
+			keep = append(keep, s)
+		}
+	}
+	f.sessions = keep
+	return f.failRevoke
+}
+
+func svc(gk Gatekeeper, rs []rules.Rule) *Service {
+	return New(gk, func(context.Context) (Settings, error) {
+		return Settings{GatewayURL: "http://gw:8787", Profile: "dev", Expiry: 720 * time.Hour, Rules: rs}, nil
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func req(sessionID string) json.RawMessage {
+	b, err := json.Marshal(rewrite.Request{
+		SessionID: sessionID, Agent: "claude", Sandboxed: true, Cwd: "/h/wt",
+		Sandbox: &rewrite.Sandbox{Mounts: []pathmap.Mount{
+			{Host: "/h/repo", Container: "/workspace/repo"},
+			{Host: "/h/wt", Container: "/workspace/wt"},
+		}},
+		Servers: []rewrite.Server{{Name: "ha", Type: "stdio", Command: "uvx", Env: map[string]string{"T": "SECRET"}}},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func decodeReq(t *testing.T) rewrite.Request {
+	t.Helper()
+	var r rewrite.Request
+	if err := json.Unmarshal(req("s1"), &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRewriteRegistersSetsThenRevokesOld(t *testing.T) {
+	gk := newFake()
+	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}, {ID: "other", Label: "aoe:s2"}}
+	res, err := svc(gk, nil).Rewrite(context.Background(), req("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"list", "register:aoe:s1", "set:new1", "revoke:old1"}
+	if strings.Join(gk.calls, ",") != strings.Join(want, ",") {
+		t.Fatalf("calls %v", gk.calls)
+	}
+	if gk.lastProfile != "dev" || gk.lastExpiry != 720*time.Hour || len(gk.lastPaths) != 2 {
+		t.Fatalf("%v %v %v", gk.lastProfile, gk.lastExpiry, gk.lastPaths)
+	}
+	if gk.lastDefs["ha"].Env["T"] != "SECRET" {
+		t.Fatal("definition must reach gatekeeper intact")
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "SECRET") || !strings.Contains(string(b), "Bearer tok-new1") {
+		t.Fatalf("response %s", b)
+	}
+}
+
+func TestSetUpstreamsFailureRevokesNewAndKeepsOld(t *testing.T) {
+	gk := newFake()
+	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
+	gk.failSet = errors.New("rejected")
+	if _, err := svc(gk, nil).Rewrite(context.Background(), req("s1")); err == nil {
+		t.Fatal("want error")
+	}
+	if strings.Contains(strings.Join(gk.calls, ","), "revoke:old1") {
+		t.Fatalf("old session must survive: %v", gk.calls)
+	}
+	if !strings.Contains(strings.Join(gk.calls, ","), "revoke:new1") {
+		t.Fatalf("new session must be cleaned up: %v", gk.calls)
+	}
+}
+
+func TestRevokeFailureOfOldDoesNotFailTheHook(t *testing.T) {
+	gk := newFake()
+	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
+	gk.failRevoke = errors.New("boom")
+	if _, err := svc(gk, nil).Rewrite(context.Background(), req("s1")); err != nil {
+		t.Fatalf("hook must succeed: %v", err)
+	}
+}
+
+func TestListFailureFailsBeforeRegistering(t *testing.T) {
+	gk := newFake()
+	gk.failList = errors.New("down")
+	if _, err := svc(gk, nil).Rewrite(context.Background(), req("s1")); err == nil {
+		t.Fatal("want error")
+	}
+	for _, c := range gk.calls {
+		if strings.HasPrefix(c, "register") {
+			t.Fatalf("must not register: %v", gk.calls)
+		}
+	}
+}
+
+func TestNoMountsFailsClosedBeforeAnyGatekeeperCall(t *testing.T) {
+	gk := newFake()
+	r := decodeReq(t)
+	r.Sandbox.Mounts = nil
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc(gk, nil).Rewrite(context.Background(), b); err == nil {
+		t.Fatal("want error")
+	}
+	if len(gk.calls) != 0 {
+		t.Fatalf("no gatekeeper calls expected: %v", gk.calls)
+	}
+}
+
+func TestInvalidProxiedNameFailsBeforeAnyGatekeeperCall(t *testing.T) {
+	gk := newFake()
+	r := decodeReq(t)
+	r.Servers[0].Name = "Bad.Name"
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc(gk, nil).Rewrite(context.Background(), b)
+	if err == nil || !strings.Contains(err.Error(), "Bad.Name") || strings.Contains(err.Error(), "SECRET") {
+		t.Fatalf("%v", err)
+	}
+	if len(gk.calls) != 0 {
+		t.Fatalf("calls %v", gk.calls)
+	}
+}
+
+func TestHostSessionAndMissingIDAreRejected(t *testing.T) {
+	gk := newFake()
+	r := decodeReq(t)
+	r.Sandboxed = false
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc(gk, nil).Rewrite(context.Background(), b); err == nil {
+		t.Fatal("host session must be rejected")
+	}
+	r.Sandboxed, r.SessionID = true, ""
+	b, err = json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc(gk, nil).Rewrite(context.Background(), b); err == nil {
+		t.Fatal("empty session id must be rejected")
+	}
+	if _, err := svc(gk, nil).Rewrite(context.Background(), json.RawMessage(`not json`)); err == nil {
+		t.Fatal("garbage must be rejected")
+	}
+	if len(gk.calls) != 0 {
+		t.Fatalf("calls %v", gk.calls)
+	}
+}
+
+func TestPassthroughOnlyStillRegistersForTheCoreEntry(t *testing.T) {
+	gk := newFake()
+	rs := []rules.Rule{{Match: "*", Mode: rules.Passthrough}}
+	res, err := svc(gk, rs).Rewrite(context.Background(), req("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(gk.calls, ","), "register:aoe:s1") || len(gk.lastDefs) != 0 {
+		t.Fatalf("%v %v", gk.calls, gk.lastDefs)
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"name":"gatekeeper"`) {
+		t.Fatalf("%s", b)
+	}
+}
+
+func TestConcurrentRewritesOfOneSessionAreSerialized(t *testing.T) {
+	gk := newFake()
+	s := svc(gk, nil)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.Rewrite(context.Background(), req("s1")); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	gk.mu.Lock()
+	defer gk.mu.Unlock()
+	if len(gk.sessions) != 1 {
+		t.Fatalf("want exactly one live session, got %v", gk.sessions)
+	}
+}
+
+func TestSettingsErrorFailsTheHook(t *testing.T) {
+	gk := newFake()
+	s := New(gk, func(context.Context) (Settings, error) { return Settings{}, errors.New("no settings") },
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := s.Rewrite(context.Background(), req("s1")); err == nil || len(gk.calls) != 0 {
+		t.Fatalf("%v %v", err, gk.calls)
+	}
+}
+
+func TestCancelledContextStillCleansUp(t *testing.T) {
+	gk := newFake()
+	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(&cancelOnSet{fakeGK: gk, cancel: cancel}, func(context.Context) (Settings, error) {
+		return Settings{GatewayURL: "http://gw:8787", Profile: "dev"}, nil
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := s.Rewrite(ctx, req("s1")); err != nil {
+		t.Fatal(err)
+	}
+	if gk.active["old1"] {
+		t.Fatal("old session must be revoked despite cancelled ctx")
+	}
+}
+
+// cancelOnSet cancels the caller context after SetUpstreams and fails Revoke
+// when handed a cancelled context.
+type cancelOnSet struct {
+	*fakeGK
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnSet) SetUpstreams(ctx context.Context, id string, defs map[string]rewrite.Server) error {
+	err := c.fakeGK.SetUpstreams(ctx, id, defs)
+	c.cancel()
+	return err
+}
+
+func (c *cancelOnSet) Revoke(ctx context.Context, id string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return c.fakeGK.Revoke(ctx, id)
+}
