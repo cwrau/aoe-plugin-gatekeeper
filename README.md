@@ -1,0 +1,80 @@
+# aoe-plugin-gatekeeper
+
+An Agent of Empires (AoE) plugin that
+routes a sandboxed session's MCP servers through
+gatekeeper-mcp. Credentials stay on
+the host: the sandbox only gets URLs and a short-lived bearer token, and tool
+calls follow gatekeeper's approval policy.
+
+On every launch and resume (`mcp.rewrite` hook) the worker:
+
+1. registers a fresh gatekeeper session (label `aoe:<aoe-session-id>`, path map
+   from the sandbox mounts),
+2. hands the original server definitions, secrets included, to gatekeeper's
+   admin unix socket as upstreams,
+3. revokes the previous session with the same label,
+4. replaces the servers in the sandbox with `<gateway_url>/mcp/<name>` entries
+   plus the `gatekeeper` core entry.
+
+If anything fails, the hook fails closed: the host forwards zero servers.
+
+## Install
+
+```sh
+aoe plugin install /path/to/aoe-plugin-gatekeeper
+```
+
+Grant the `runtime.worker` and `mcp.rewrite` capabilities when asked. The
+worker is built with `go build` (see `aoe-plugin.toml`).
+
+gatekeeper needs the upstream proxy enabled (`gatekeeper-mcp`); its policy for
+proxied tools lives under `mcp:` in gatekeeper's `config.yaml` (default tier 2).
+
+## Settings
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `gateway_url` | `http://host.containers.internal:8787` | How the sandbox reaches gatekeeper. http(s) only, no credentials, query or fragment. |
+| `admin_socket` | `$XDG_RUNTIME_DIR/gatekeeper/admin.sock` | gatekeeper's admin unix socket on the host. |
+| `profile` | empty (gatekeeper's default) | Policy profile for registered sessions. |
+| `session_expiry_hours` | `720` | Session lifetime, 1 to 720. A backstop; sessions are rotated per launch. |
+| `rules` | empty | Ordered list of `{match, mode}`, first match wins. |
+
+Settings are re-read on every hook call, so a changed rule applies to the next
+launch. An invalid setting fails the hook; there is no fallback.
+
+## Rules
+
+`match` is a case-sensitive glob on the MCP server name (`*` any characters,
+`?` one). Modes:
+
+- `proxy` (default for unmatched servers): gatekeeper runs the server on the host.
+- `passthrough`: the sandbox keeps the server exactly as AoE resolved it.
+  **Any secrets in a passthrough server's env or headers DO reach the sandbox.**
+  Use only for path-based servers without secrets (e.g. a filesystem MCP).
+- `drop`: removed from the sandbox.
+
+Rules match by server NAME ONLY. A project `.mcp.json` server whose name
+matches a passthrough glob goes into the sandbox unproxied with whatever env it
+carries. Over-broad globs such as `*` passthrough are dangerous.
+
+## Security notes
+
+- The plugin sees MCP secrets: the `mcp.rewrite` grant delivers every server
+  definition, env and header values included, to the worker.
+- Secrets are sent only to gatekeeper's admin socket. They are never logged and
+  never returned to the host; error messages name keys and servers, not values.
+- Sessions are rotated on every launch; the 720 h expiry is only a backstop.
+
+## Known limits
+
+- Multi-repo workspaces get only the project path's mounts in the path map.
+- Gatekeeper sessions are not revoked when an AoE session is deleted (they
+  expire, or are replaced on the next launch of the same session id).
+- OAuth-based MCP servers are out of scope.
+
+## Development
+
+```sh
+go run -C magefiles mage.go -w .. check   # fmt, vet, lint, race tests, build
+```

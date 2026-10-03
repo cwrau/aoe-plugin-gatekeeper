@@ -1,0 +1,150 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rules"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/service"
+)
+
+const (
+	defaultGateway = "http://host.containers.internal:8787"
+	maxExpiryHours = 720
+	// settingsTimeout bounds the whole settings load, well below the hook's 10 s.
+	settingsTimeout = 4 * time.Second
+)
+
+// settingKeys are all keys loadSettings reads, fetched concurrently.
+var settingKeys = []string{"gateway_url", "profile", "session_expiry_hours", "rules", "admin_socket"}
+
+type callFunc func(ctx context.Context, method string, params any) (json.RawMessage, error)
+
+func getValue(ctx context.Context, call callFunc, key string) (json.RawMessage, error) {
+	raw, err := call(ctx, "config.get", map[string]any{"key": key})
+	if err != nil {
+		return nil, fmt.Errorf("read setting %s: %w", key, err)
+	}
+	var reply struct {
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, fmt.Errorf("decode setting %s: malformed reply", key)
+	}
+	if len(reply.Value) == 0 || string(reply.Value) == "null" {
+		return nil, nil
+	}
+	return reply.Value, nil
+}
+
+// fetchAll reads every setting key concurrently; any failure fails the load.
+func fetchAll(ctx context.Context, call callFunc) (map[string]json.RawMessage, error) {
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		out  = map[string]json.RawMessage{}
+		errs = map[string]error{}
+	)
+	for _, key := range settingKeys {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v, err := getValue(ctx, call, key)
+			mu.Lock()
+			defer mu.Unlock()
+			out[key], errs[key] = v, err
+		}()
+	}
+	wg.Wait()
+	for _, key := range settingKeys { // deterministic error choice
+		if errs[key] != nil {
+			return nil, errs[key]
+		}
+	}
+	return out, nil
+}
+
+func stringValue(vals map[string]json.RawMessage, key, def string) (string, error) {
+	v := vals[key]
+	if v == nil {
+		return def, nil
+	}
+	var s string
+	if err := json.Unmarshal(v, &s); err != nil {
+		return "", fmt.Errorf("setting %s must be a string", key)
+	}
+	if s == "" {
+		return def, nil
+	}
+	return s, nil
+}
+
+// loadSettings reads the plugin settings once, under a single deadline, and
+// returns them with the resolved admin socket path. Errors reach the host
+// verbatim, so they name keys, never values (a gateway URL may hold userinfo).
+func loadSettings(ctx context.Context, call callFunc, getenv func(string) string) (service.Settings, string, error) {
+	var s service.Settings
+	ctx, cancel := context.WithTimeout(ctx, settingsTimeout)
+	defer cancel()
+	vals, err := fetchAll(ctx, call)
+	if err != nil {
+		return s, "", err
+	}
+
+	if s.GatewayURL, err = stringValue(vals, "gateway_url", defaultGateway); err != nil {
+		return s, "", err
+	}
+	u, perr := url.Parse(s.GatewayURL)
+	switch {
+	case perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
+		return s, "", errors.New("setting gateway_url must be an http(s) URL with a host")
+	case u.User != nil:
+		return s, "", errors.New("setting gateway_url must not contain credentials")
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "":
+		return s, "", errors.New("setting gateway_url must not contain a query or fragment")
+	}
+
+	if s.Profile, err = stringValue(vals, "profile", ""); err != nil {
+		return s, "", err
+	}
+
+	hours := float64(maxExpiryHours)
+	if v := vals["session_expiry_hours"]; v != nil {
+		if err := json.Unmarshal(v, &hours); err != nil {
+			return s, "", errors.New("setting session_expiry_hours must be a number")
+		}
+	}
+	if hours < 1 || hours > maxExpiryHours {
+		return s, "", fmt.Errorf("setting session_expiry_hours must be between 1 and %d", maxExpiryHours)
+	}
+	s.Expiry = time.Duration(hours * float64(time.Hour))
+
+	if raw := vals["rules"]; raw != nil {
+		var items []map[string]any
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return s, "", errors.New("setting rules must be a list of objects")
+		}
+		if s.Rules, err = rules.Parse(items); err != nil {
+			return s, "", fmt.Errorf("setting rules: %w", err)
+		}
+	}
+
+	sock, err := stringValue(vals, "admin_socket", "")
+	if err != nil {
+		return s, "", err
+	}
+	if sock == "" {
+		dir := getenv("XDG_RUNTIME_DIR")
+		if dir == "" {
+			return s, "", errors.New("admin_socket is unset and XDG_RUNTIME_DIR is empty")
+		}
+		sock = filepath.Join(dir, "gatekeeper", "admin.sock")
+	}
+	return s, sock, nil
+}

@@ -50,17 +50,25 @@ type Settings struct {
 
 // Service implements the mcp.rewrite hook.
 type Service struct {
-	gk       Gatekeeper
-	settings func(context.Context) (Settings, error)
-	logger   *slog.Logger
+	setup  func(context.Context) (Settings, Gatekeeper, error)
+	logger *slog.Logger
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
 }
 
-// New builds a Service.
+// New builds a Service around a fixed Gatekeeper.
 func New(gk Gatekeeper, settings func(context.Context) (Settings, error), logger *slog.Logger) *Service {
-	return &Service{gk: gk, settings: settings, logger: logger, locks: map[string]*sync.Mutex{}}
+	return NewWithSetup(func(ctx context.Context) (Settings, Gatekeeper, error) {
+		cfg, err := settings(ctx)
+		return cfg, gk, err
+	}, logger)
+}
+
+// NewWithSetup builds a Service whose settings and Gatekeeper come from one
+// per-call setup function, so settings are loaded exactly once per Rewrite.
+func NewWithSetup(setup func(context.Context) (Settings, Gatekeeper, error), logger *slog.Logger) *Service {
+	return &Service{setup: setup, logger: logger, locks: map[string]*sync.Mutex{}}
 }
 
 func (s *Service) lockFor(id string) *sync.Mutex {
@@ -93,7 +101,7 @@ func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, err
 	if !req.Sandboxed {
 		return nil, errors.New("gatekeeper plugin only serves sandboxed sessions")
 	}
-	cfg, err := s.settings(ctx)
+	cfg, gk, err := s.setup(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("plugin settings: %w", err)
 	}
@@ -117,7 +125,7 @@ func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, err
 	l.Lock()
 	defer l.Unlock()
 
-	existing, err := s.gk.List(ctx)
+	existing, err := gk.List(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list gatekeeper sessions: %w", err)
 	}
@@ -127,17 +135,17 @@ func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, err
 			old = append(old, sess.ID)
 		}
 	}
-	id, token, err := s.gk.Register(ctx, label(req.SessionID), cfg.Profile, paths, cfg.Expiry)
+	id, token, err := gk.Register(ctx, label(req.SessionID), cfg.Profile, paths, cfg.Expiry)
 	if err != nil {
 		return nil, fmt.Errorf("register gatekeeper session: %w", err)
 	}
 
 	// From here on a session exists; each cleanup phase gets a fresh context
 	// so it completes even if ctx is cancelled or SetUpstreams ate the time.
-	if err := s.gk.SetUpstreams(ctx, id, plan.Upstreams); err != nil {
+	if err := gk.SetUpstreams(ctx, id, plan.Upstreams); err != nil {
 		ctx2, cancel := cleanupCtx(ctx)
 		defer cancel()
-		if rerr := s.gk.Revoke(ctx2, id); rerr != nil {
+		if rerr := gk.Revoke(ctx2, id); rerr != nil {
 			s.logger.Warn("revoke unused gatekeeper session", "session", id)
 		}
 		return nil, fmt.Errorf("register upstreams: %w", err)
@@ -145,7 +153,7 @@ func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, err
 	ctx3, cancel := cleanupCtx(ctx)
 	defer cancel()
 	for _, oldID := range old {
-		if err := s.gk.Revoke(ctx3, oldID); err != nil {
+		if err := gk.Revoke(ctx3, oldID); err != nil {
 			s.logger.Warn("revoke previous gatekeeper session", "session", oldID)
 		}
 	}

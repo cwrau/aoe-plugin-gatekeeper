@@ -1,0 +1,121 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rules"
+)
+
+func fakeCall(values map[string]string, fail map[string]bool) func(context.Context, string, any) (json.RawMessage, error) {
+	return func(_ context.Context, _ string, params any) (json.RawMessage, error) {
+		key := params.(map[string]any)["key"].(string)
+		if fail[key] {
+			return nil, errors.New("host error")
+		}
+		v, ok := values[key]
+		if !ok {
+			return json.RawMessage(`{"value":null}`), nil
+		}
+		return json.RawMessage(`{"value":` + v + `}`), nil
+	}
+}
+
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func TestLoadSettingsDefaults(t *testing.T) {
+	s, sock, err := loadSettings(context.Background(), fakeCall(nil, nil), env(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1000"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.GatewayURL != "http://host.containers.internal:8787" || s.Expiry != 720*time.Hour || s.Profile != "" || len(s.Rules) != 0 {
+		t.Fatalf("%+v", s)
+	}
+	if sock != "/run/user/1000/gatekeeper/admin.sock" {
+		t.Fatal(sock)
+	}
+}
+
+func TestLoadSettingsValues(t *testing.T) {
+	s, sock, err := loadSettings(context.Background(), fakeCall(map[string]string{
+		"gateway_url":          `"https://gw.example:9000/"`,
+		"profile":              `"strict"`,
+		"session_expiry_hours": `24`,
+		"admin_socket":         `"/tmp/a.sock"`,
+		"rules":                `[{"_id":"1","match":"fs","mode":"passthrough"},{"match":"*","mode":"proxy"}]`,
+	}, nil), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.GatewayURL != "https://gw.example:9000/" || s.Profile != "strict" || s.Expiry != 24*time.Hour || sock != "/tmp/a.sock" {
+		t.Fatalf("%+v %s", s, sock)
+	}
+	if len(s.Rules) != 2 || s.Rules[0] != (rules.Rule{Match: "fs", Mode: rules.Passthrough}) {
+		t.Fatalf("%+v", s.Rules)
+	}
+}
+
+func TestLoadSettingsErrors(t *testing.T) {
+	good := env(map[string]string{"XDG_RUNTIME_DIR": "/r"})
+	cases := map[string]struct {
+		call func(context.Context, string, any) (json.RawMessage, error)
+		env  func(string) string
+	}{
+		"host error":      {fakeCall(nil, map[string]bool{"rules": true}), good},
+		"bad rules":       {fakeCall(map[string]string{"rules": `[{"match":"x","mode":"nope"}]`}, nil), good},
+		"rules not list":  {fakeCall(map[string]string{"rules": `"x"`}, nil), good},
+		"bad url":         {fakeCall(map[string]string{"gateway_url": `"ftp://x"`}, nil), good},
+		"no host":         {fakeCall(map[string]string{"gateway_url": `"http://"`}, nil), good},
+		"url userinfo":    {fakeCall(map[string]string{"gateway_url": `"http://u:p@gw:1"`}, nil), good},
+		"url query":       {fakeCall(map[string]string{"gateway_url": `"http://gw:1/?a=b"`}, nil), good},
+		"url fragment":    {fakeCall(map[string]string{"gateway_url": `"http://gw:1/#x"`}, nil), good},
+		"url not string":  {fakeCall(map[string]string{"gateway_url": `5`}, nil), good},
+		"expiry zero":     {fakeCall(map[string]string{"session_expiry_hours": `0`}, nil), good},
+		"expiry negative": {fakeCall(map[string]string{"session_expiry_hours": `-3`}, nil), good},
+		"expiry huge":     {fakeCall(map[string]string{"session_expiry_hours": `721`}, nil), good},
+		"expiry string":   {fakeCall(map[string]string{"session_expiry_hours": `"abc"`}, nil), good},
+		"no socket dir":   {fakeCall(nil, nil), env(nil)},
+	}
+	for name, c := range cases {
+		if _, _, err := loadSettings(context.Background(), c.call, c.env); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}
+
+func TestLoadSettingsErrorsDoNotEchoValues(t *testing.T) {
+	good := env(map[string]string{"XDG_RUNTIME_DIR": "/r"})
+	for _, vals := range []map[string]string{
+		{"gateway_url": `"http://user:hunter2@gw:1"`},
+		{"gateway_url": `"ftp://hunter2"`},
+		{"gateway_url": `"http://gw:1/?token=hunter2"`},
+		{"session_expiry_hours": `"hunter2"`},
+		{"rules": `[{"match":"hunter2","mode":"nope"}]`},
+		{"rules": `"hunter2"`},
+	} {
+		_, _, err := loadSettings(context.Background(), fakeCall(vals, nil), good)
+		if err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%v: err %v", vals, err)
+		}
+	}
+}
+
+func TestLoadSettingsHonoursContextDeadline(t *testing.T) {
+	blocked := func(ctx context.Context, _ string, _ any) (json.RawMessage, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, _, err := loadSettings(ctx, blocked, env(map[string]string{"XDG_RUNTIME_DIR": "/r"})); err == nil {
+		t.Fatal("want error")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("took %s", time.Since(start))
+	}
+}

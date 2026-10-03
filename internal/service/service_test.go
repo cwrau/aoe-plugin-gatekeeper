@@ -380,3 +380,18 @@ func TestSetUpstreamsFailureWithCancelledContextStillRevokesNew(t *testing.T) {
 		t.Fatalf("new session must be revoked despite cancelled ctx: %v", gk.calls)
 	}
 }
+
+func TestNewWithSetupRunsOncePerRewrite(t *testing.T) {
+	gk := newFake()
+	var calls int
+	s := NewWithSetup(func(context.Context) (Settings, Gatekeeper, error) {
+		calls++
+		return Settings{GatewayURL: "http://gw:8787", Expiry: time.Hour}, gk, nil
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := s.Rewrite(context.Background(), req("s1")); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("setup ran %d times", calls)
+	}
+}
