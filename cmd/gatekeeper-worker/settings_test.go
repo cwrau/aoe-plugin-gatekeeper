@@ -152,3 +152,43 @@ func TestLoadSettingsOwnDeadline(t *testing.T) {
 		t.Fatalf("took %s", time.Since(start))
 	}
 }
+
+func TestLoadSettingsRejectsFractionalExpiry(t *testing.T) {
+	for _, v := range []string{`1.5`, `24.25`, `719.9`} {
+		_, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"session_expiry_hours": v}, nil), env(map[string]string{"XDG_RUNTIME_DIR": "/r"}))
+		if err == nil || !strings.Contains(err.Error(), "whole number") {
+			t.Errorf("%s: err %v", v, err)
+		}
+	}
+	// A whole number written with a fraction part is still whole.
+	if s, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"session_expiry_hours": `2.0`}, nil), env(map[string]string{"XDG_RUNTIME_DIR": "/r"})); err != nil || s.Expiry != 2*time.Hour {
+		t.Errorf("2.0: %v %v", s.Expiry, err)
+	}
+}
+
+func TestLoadSettingsRelativeXDGRuntimeDirDoesNotBlameTheSetting(t *testing.T) {
+	_, _, err := loadSettings(context.Background(), fakeCall(nil, nil), env(map[string]string{"XDG_RUNTIME_DIR": "rel"}))
+	if err == nil || !strings.Contains(err.Error(), "XDG_RUNTIME_DIR must be absolute") || strings.Contains(err.Error(), "setting admin_socket") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestLoadSettingsRejectsOverlongSocketPaths(t *testing.T) {
+	long := "/" + strings.Repeat("a", 110)
+	_, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"admin_socket": `"` + long + `"`}, nil), env(nil))
+	if err == nil || !strings.Contains(err.Error(), "too long") || strings.Contains(err.Error(), long) {
+		t.Fatalf("setting: %v", err)
+	}
+	_, _, err = loadSettings(context.Background(), fakeCall(nil, nil), env(map[string]string{"XDG_RUNTIME_DIR": long}))
+	if err == nil || !strings.Contains(err.Error(), "too long") || strings.Contains(err.Error(), "setting admin_socket") {
+		t.Fatalf("derived: %v", err)
+	}
+	// Boundary: 103 bytes is accepted, 104 is not (sun_path includes the NUL).
+	ok := "/" + strings.Repeat("a", 102)
+	if _, sock, err := loadSettings(context.Background(), fakeCall(map[string]string{"admin_socket": `"` + ok + `"`}, nil), env(nil)); err != nil || sock != ok {
+		t.Fatalf("103 bytes: %v", err)
+	}
+	if _, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"admin_socket": `"` + ok + `a"`}, nil), env(nil)); err == nil {
+		t.Fatal("104 bytes must fail")
+	}
+}
