@@ -200,11 +200,13 @@ func TestPanickingHandlerGetsInternalErrorAndWorkerSurvives(t *testing.T) {
 	c := NewConn(out)
 	c.Handle("boom", func(context.Context, json.RawMessage) (any, error) { panic("SECRET-xyz") })
 	c.Handle("ok", func(context.Context, json.RawMessage) (any, error) { return "fine", nil })
-	in := `{"jsonrpc":"2.0","id":"h-1","method":"boom"}` + "\n"
-	_ = c.Serve(context.Background(), strings.NewReader(in))
+	pr, pw := io.Pipe()
+	go func() { _ = c.Serve(context.Background(), pr) }()
+	go func() { _, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":"h-1","method":"boom"}` + "\n")) }()
 	waitFor(t, func() bool { return strings.Contains(out.String(), `"id":"h-1"`) })
-	_ = c.Serve(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":"h-2","method":"ok"}`+"\n"))
+	go func() { _, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":"h-2","method":"ok"}` + "\n")) }()
 	waitFor(t, func() bool { return strings.Contains(out.String(), `"id":"h-2"`) })
+	_ = pw.Close()
 	got := out.String()
 	if !strings.Contains(got, `"code":-32603`) || !strings.Contains(got, `"message":"internal error"`) ||
 		!strings.Contains(got, `"result":"fine"`) {
@@ -213,6 +215,53 @@ func TestPanickingHandlerGetsInternalErrorAndWorkerSurvives(t *testing.T) {
 	if strings.Contains(got, "SECRET") {
 		t.Fatalf("panic value leaked: %s", got)
 	}
+}
+
+type panicMarshal struct{}
+
+func (panicMarshal) MarshalJSON() ([]byte, error) { panic("SECRET-marshal") }
+
+type myErr struct{ msg string }
+
+func (e *myErr) Error() string { return e.msg } // nil receiver derefs and panics
+
+func serveOne(t *testing.T, h Handler) string {
+	t.Helper()
+	out := &lockedBuf{}
+	c := NewConn(out)
+	c.Handle("m", h)
+	_ = c.Serve(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":"h-9","method":"m"}`+"\n"))
+	waitFor(t, func() bool { return strings.Contains(out.String(), `"id":"h-9"`) })
+	return out.String()
+}
+
+func requireInternalError(t *testing.T, got string) {
+	t.Helper()
+	if !strings.Contains(got, `"code":-32603`) || !strings.Contains(got, `"message":"internal error"`) ||
+		strings.Contains(got, "SECRET") || strings.Contains(got, `"error":null`) {
+		t.Fatalf("%s", got)
+	}
+}
+
+func TestPanickingMarshalJSONGetsInternalError(t *testing.T) {
+	got := serveOne(t, func(context.Context, json.RawMessage) (any, error) { return panicMarshal{}, nil })
+	requireInternalError(t, got)
+}
+
+func TestTypedNilErrorGetsInternalError(t *testing.T) {
+	got := serveOne(t, func(context.Context, json.RawMessage) (any, error) {
+		var e *myErr
+		return nil, e
+	})
+	requireInternalError(t, got)
+}
+
+func TestTypedNilRPCErrorGetsInternalError(t *testing.T) {
+	got := serveOne(t, func(context.Context, json.RawMessage) (any, error) {
+		var e *RPCError
+		return nil, e
+	})
+	requireInternalError(t, got)
 }
 
 func TestPendingCallFailsWhenServeReturns(t *testing.T) {
@@ -278,8 +327,9 @@ func TestMalformedReplyCompletesPendingCall(t *testing.T) {
 	go func() { _, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"error":"str"}` + "\n")) }()
 	select {
 	case err := <-errc:
-		if err == nil {
-			t.Fatal("want error")
+		var re *RPCError
+		if !errors.As(err, &re) || re.Code != -32700 || re.Message != "malformed reply" {
+			t.Fatalf("want -32700 malformed reply, got %v", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("malformed reply left Call waiting")
@@ -327,4 +377,56 @@ func TestTimedOutCallLeavesNoPending(t *testing.T) {
 	if n := c.pendingLen(); n != 0 {
 		t.Fatalf("pending = %d", n)
 	}
+}
+
+func TestNonReplyLinesLeavePendingCallPending(t *testing.T) {
+	pr, pw := io.Pipe()
+	out := &lockedBuf{}
+	c := NewConn(out)
+	sentinel := make(chan struct{}, 1)
+	c.OnNotify("done", func(json.RawMessage) { sentinel <- struct{}{} })
+	go func() { _ = c.Serve(context.Background(), pr) }()
+	type result struct {
+		raw json.RawMessage
+		err error
+	}
+	resc := make(chan result, 1)
+	go func() {
+		raw, err := c.Call(context.Background(), "config.get", nil)
+		resc <- result{raw, err}
+	}()
+	waitFor(t, func() bool { return strings.Contains(out.String(), "config.get") })
+	var req struct {
+		ID int `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(strings.SplitN(out.String(), "\n", 2)[0]), &req); err != nil {
+		t.Fatal(err)
+	}
+	id := itoa(req.ID)
+	bad := `{"jsonrpc":"2.0","id":` + id + `,"method":"x","result":1}` + "\n" +
+		`{"jsonrpc":"2.0","id":"` + id + `","result":1}` + "\n" +
+		`{"jsonrpc":"2.0","id":` + id + `.0,"result":1}` + "\n" +
+		`{"jsonrpc":"2.0","id":null,"result":1}` + "\n" +
+		`{"jsonrpc":"2.0","method":"done"}` + "\n"
+	go func() { _, _ = pw.Write([]byte(bad)) }()
+	select {
+	case <-sentinel:
+	case <-time.After(2 * time.Second):
+		t.Fatal("sentinel not delivered")
+	}
+	select {
+	case r := <-resc:
+		t.Fatalf("Call completed by a non-reply line: %s %v", r.raw, r.err)
+	default:
+	}
+	go func() { _, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":` + id + `,"result":{"ok":true}}` + "\n")) }()
+	select {
+	case r := <-resc:
+		if r.err != nil || string(r.raw) != `{"ok":true}` {
+			t.Fatalf("%s %v", r.raw, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("real reply did not complete Call")
+	}
+	_ = pw.Close()
 }

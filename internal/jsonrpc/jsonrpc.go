@@ -34,6 +34,8 @@ type envelope struct {
 	Error  *RPCError       `json:"error"`
 }
 
+// A Conn serves exactly one connection: Serve is one-shot, and once it returns
+// the Conn is closed for good (pending and future Calls fail).
 type Conn struct {
 	wmu sync.Mutex
 	out io.Writer
@@ -97,8 +99,11 @@ func (c *Conn) reply(id json.RawMessage, result any, herr error) {
 	msg := map[string]any{"jsonrpc": "2.0", "id": id}
 	if herr != nil {
 		var re *RPCError
-		if !errors.As(herr, &re) {
+		switch {
+		case !errors.As(herr, &re):
 			re = &RPCError{Code: -32000, Message: herr.Error()}
+		case re == nil: // typed-nil *RPCError
+			re = errInternal
 		}
 		msg["error"] = re
 	} else {
@@ -106,24 +111,34 @@ func (c *Conn) reply(id json.RawMessage, result any, herr error) {
 	}
 	data, err := json.Marshal(msg)
 	if err != nil {
-		data, err = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "error": errInternal})
-		if err != nil {
-			return
-		}
+		c.replyInternal(id)
+		return
 	}
 	_ = c.writeLine(data)
 }
 
-// safeCall runs h, converting a panic into a fixed internal error. The panic
-// value is deliberately neither replied nor logged, as it may hold secrets.
-func safeCall(ctx context.Context, method string, h Handler, params json.RawMessage) (res any, err error) {
+// dispatch runs a request handler and writes its reply. A panic anywhere in
+// that path (handler, result MarshalJSON, typed-nil error) is recovered and
+// answered with a fixed internal error. The panic value is deliberately neither
+// replied nor logged, as it may hold secrets. The panic happens before any
+// write, so the fallback cannot double-reply.
+func (c *Conn) dispatch(ctx context.Context, env envelope, h Handler) {
 	defer func() {
 		if recover() != nil {
-			slog.Error("handler panicked", "method", method)
-			res, err = nil, errInternal
+			slog.Error("handler panicked", "method", env.Method)
+			c.replyInternal(env.ID)
 		}
 	}()
-	return h(ctx, params)
+	res, err := h(ctx, env.Params)
+	c.reply(env.ID, res, err)
+}
+
+func (c *Conn) replyInternal(id json.RawMessage) {
+	data, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "error": errInternal})
+	if err != nil {
+		return
+	}
+	_ = c.writeLine(data)
 }
 
 // Call sends a worker-initiated request and waits for the matching reply, which
@@ -157,7 +172,7 @@ func (c *Conn) Call(ctx context.Context, method string, params any) (json.RawMes
 }
 
 // Serve reads until EOF or ctx is done. Handlers run on their own goroutines.
-// When it returns, handler contexts are cancelled and pending Calls fail.
+// Serve may be called only once per Conn. When it returns, handler contexts are cancelled and pending Calls fail.
 func (c *Conn) Serve(ctx context.Context, in io.Reader) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer c.closeOnce.Do(func() { close(c.closed) })
@@ -205,8 +220,7 @@ func (c *Conn) Serve(ctx context.Context, in io.Reader) error {
 				continue
 			}
 			go func(env envelope) {
-				res, err := safeCall(ctx, env.Method, h, env.Params)
-				c.reply(env.ID, res, err)
+				c.dispatch(ctx, env, h)
 			}(env)
 		case env.Method != "":
 			c.mu.Lock()
