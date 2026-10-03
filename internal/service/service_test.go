@@ -412,12 +412,34 @@ func budgetSvc(gk Gatekeeper) *Service {
 	return s
 }
 
+// rewriteWithin runs Rewrite in a goroutine so a regression that blocks forever
+// fails fast with a clear message instead of hanging until the test timeout.
+func rewriteWithin(t *testing.T, s *Service, within time.Duration, params json.RawMessage) (any, time.Duration, error) {
+	t.Helper()
+	type result struct {
+		res any
+		err error
+	}
+	ch := make(chan result, 1)
+	start := time.Now()
+	go func() {
+		res, err := s.Rewrite(context.Background(), params)
+		ch <- result{res, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.res, time.Since(start), r.err
+	case <-time.After(within):
+		t.Fatalf("Rewrite still blocked after %s", within)
+		return nil, 0, nil
+	}
+}
+
 func TestRewriteBudgetStopsBlockedRegister(t *testing.T) {
 	gk := newFake()
-	start := time.Now()
-	_, err := budgetSvc(&blockRegister{gk}).Rewrite(context.Background(), req("s1"))
-	if err == nil || time.Since(start) > 2*time.Second {
-		t.Fatalf("err=%v after %s", err, time.Since(start))
+	_, _, err := rewriteWithin(t, budgetSvc(&blockRegister{gk}), 2*time.Second, req("s1"))
+	if err == nil {
+		t.Fatal("want error")
 	}
 	for _, c := range gk.calls {
 		if strings.HasPrefix(c, "set:") {
@@ -436,7 +458,7 @@ func (b *blockSet) SetUpstreams(ctx context.Context, _ string, _ map[string]rewr
 
 func TestRewriteBudgetExpiryDuringSetUpstreamsStillRevokes(t *testing.T) {
 	gk := newFake()
-	if _, err := budgetSvc(&blockSet{gk}).Rewrite(context.Background(), req("s1")); err == nil {
+	if _, _, err := rewriteWithin(t, budgetSvc(&blockSet{gk}), 2*time.Second, req("s1")); err == nil {
 		t.Fatal("want error")
 	}
 	if gk.active["new1"] {
@@ -450,4 +472,99 @@ func (b *blockSet) Revoke(ctx context.Context, id string) error {
 		return ctx.Err()
 	}
 	return b.fakeGK.Revoke(ctx, id)
+}
+
+// blockOldRevoke blocks Revoke of pre-existing sessions until its context ends.
+type blockOldRevoke struct{ *fakeGK }
+
+func (b *blockOldRevoke) Revoke(ctx context.Context, id string) error {
+	if strings.HasPrefix(id, "old") {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return b.fakeGK.Revoke(ctx, id)
+}
+
+func TestSuccessPathRevokeIsCappedByTotalBudget(t *testing.T) {
+	gk := newFake()
+	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
+	s := svc(&blockOldRevoke{gk}, nil)
+	s.budget, s.total, s.minRevoke = 100*time.Millisecond, 300*time.Millisecond, 20*time.Millisecond
+	res, took, err := rewriteWithin(t, s, 2*time.Second, req("s1"))
+	if err != nil || res == nil {
+		t.Fatalf("revoke trouble must not fail the hook: %v %v", res, err)
+	}
+	if took > 600*time.Millisecond {
+		t.Fatalf("Rewrite took %s, want about the %s total budget", took, s.total)
+	}
+}
+
+func TestSuccessPathSkipsRevokeWhenOutOfTime(t *testing.T) {
+	gk := newFake()
+	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
+	var logs strings.Builder
+	s := svc(gk, nil)
+	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	s.total = 0 // nothing left for revokes
+	if _, _, err := rewriteWithin(t, s, 2*time.Second, req("s1")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(gk.calls, ","), "revoke") {
+		t.Fatalf("revoke must be skipped: %v", gk.calls)
+	}
+	if !strings.Contains(logs.String(), "old1") {
+		t.Fatalf("skip must be logged with ids: %s", logs.String())
+	}
+}
+
+func TestFailuresAreLoggedWithReason(t *testing.T) {
+	gk := newFake()
+	gk.failList = errors.New("list boom")
+	var logs strings.Builder
+	s := svc(gk, nil)
+	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	if _, err := s.Rewrite(context.Background(), req("sess-9")); err == nil {
+		t.Fatal("want error")
+	}
+	out := logs.String()
+	if !strings.Contains(out, "mcp.rewrite failed") || !strings.Contains(out, "list boom") || !strings.Contains(out, "aoe_session=sess-9") {
+		t.Fatalf("log: %s", out)
+	}
+	if strings.Contains(out, "SECRET") {
+		t.Fatalf("log leaks params: %s", out)
+	}
+
+	// An invalid session id is not echoed; the failure is still logged.
+	logs.Reset()
+	if _, err := s.Rewrite(context.Background(), req("a b")); err == nil {
+		t.Fatal("want error")
+	}
+	if out := logs.String(); !strings.Contains(out, "invalid session_id") || strings.Contains(out, "aoe_session") {
+		t.Fatalf("log: %s", out)
+	}
+}
+
+func TestRevokeFailuresAreLoggedWithCause(t *testing.T) {
+	gk := newFake()
+	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
+	gk.failRevoke = errors.New("revoke boom")
+	var logs strings.Builder
+	s := svc(gk, nil)
+	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	if _, err := s.Rewrite(context.Background(), req("s1")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "revoke boom") {
+		t.Fatalf("log: %s", logs.String())
+	}
+	logs.Reset()
+	gk2 := newFake()
+	gk2.failSet, gk2.failRevoke = errors.New("set boom"), errors.New("revoke2 boom")
+	s.setup = New(gk2, func(context.Context) (Settings, error) {
+		return Settings{GatewayURL: "http://gw:8787", Expiry: time.Hour}, nil
+	}, s.logger).setup
+	_, _ = s.Rewrite(context.Background(), req("s1"))
+	if !strings.Contains(logs.String(), "revoke2 boom") {
+		t.Fatalf("log: %s", logs.String())
+	}
 }

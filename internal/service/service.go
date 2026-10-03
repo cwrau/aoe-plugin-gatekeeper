@@ -18,9 +18,18 @@ import (
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rules"
 )
 
-// cleanupTimeout bounds the calls made after a successful Register, which must
-// complete even if the hook context was cancelled.
+// cleanupTimeout bounds the revoke of an unused NEW session after SetUpstreams
+// failed; it must complete even if the hook context was cancelled.
 const cleanupTimeout = 5 * time.Second
+
+// totalBudget is the wall-clock limit for one whole Rewrite, success-path
+// revokes included, below the manifest hook timeout of 10 s.
+const totalBudget = 9 * time.Second
+
+// minRevokeBudget is the least time left that is worth spending on revoking old
+// sessions after success; below it they are skipped and swept by label on the
+// next launch.
+const minRevokeBudget = 200 * time.Millisecond
 
 // maxExpiry is the longest session lifetime the plugin will request.
 const maxExpiry = 720 * time.Hour
@@ -33,8 +42,8 @@ const rewriteBudget = 8 * time.Second
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,120}$`)
 
 // cleanupCtx returns a fresh context that outlives cancellation of ctx.
-func cleanupCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+func (s *Service) cleanupCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), s.cleanup)
 }
 
 // Gatekeeper is the subset of the gatekeeper admin API the service needs.
@@ -55,9 +64,12 @@ type Settings struct {
 
 // Service implements the mcp.rewrite hook.
 type Service struct {
-	setup  func(context.Context) (Settings, Gatekeeper, error)
-	logger *slog.Logger
-	budget time.Duration
+	setup     func(context.Context) (Settings, Gatekeeper, error)
+	logger    *slog.Logger
+	budget    time.Duration // settings, List, Register, SetUpstreams
+	total     time.Duration // whole Rewrite including success-path revokes
+	cleanup   time.Duration // revoke of an unused new session on failure
+	minRevoke time.Duration
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -74,7 +86,7 @@ func New(gk Gatekeeper, settings func(context.Context) (Settings, error), logger
 // NewWithSetup builds a Service whose settings and Gatekeeper come from one
 // per-call setup function, so settings are loaded exactly once per Rewrite.
 func NewWithSetup(setup func(context.Context) (Settings, Gatekeeper, error), logger *slog.Logger) *Service {
-	return &Service{setup: setup, logger: logger, budget: rewriteBudget, locks: map[string]*sync.Mutex{}}
+	return &Service{setup: setup, logger: logger, budget: rewriteBudget, total: totalBudget, cleanup: cleanupTimeout, minRevoke: minRevokeBudget, locks: map[string]*sync.Mutex{}}
 }
 
 func (s *Service) lockFor(id string) *sync.Mutex {
@@ -94,6 +106,23 @@ func label(sessionID string) string { return "aoe:" + sessionID }
 // host to forward zero servers; nothing here ever returns an original server.
 // Returned errors travel to the host verbatim and must stay secret-free.
 func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, error) {
+	start := time.Now()
+	var sessionID string
+	res, err := s.rewrite(ctx, start, params, &sessionID)
+	if err != nil {
+		// AoE discards the error text and only records a rejection, so this log
+		// is the only place the reason survives. Errors are secret-free by
+		// construction; never log params or anything derived from them.
+		args := []any{"error", err}
+		if sessionID != "" {
+			args = append([]any{"aoe_session", sessionID}, args...)
+		}
+		s.logger.Warn("mcp.rewrite failed", args...)
+	}
+	return res, err
+}
+
+func (s *Service) rewrite(ctx context.Context, start time.Time, params json.RawMessage, sessionID *string) (any, error) {
 	ctx, cancelBudget := context.WithTimeout(ctx, s.budget)
 	defer cancelBudget()
 	var req rewrite.Request
@@ -106,6 +135,7 @@ func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, err
 	if !sessionIDPattern.MatchString(req.SessionID) {
 		return nil, errors.New("mcp.rewrite request has an invalid session_id")
 	}
+	*sessionID = req.SessionID
 	if !req.Sandboxed {
 		return nil, errors.New("gatekeeper plugin only serves sandboxed sessions")
 	}
@@ -151,20 +181,35 @@ func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, err
 	// From here on a session exists; each cleanup phase gets a fresh context
 	// so it completes even if ctx is cancelled or SetUpstreams ate the time.
 	if err := gk.SetUpstreams(ctx, id, plan.Upstreams); err != nil {
-		ctx2, cancel := cleanupCtx(ctx)
+		ctx2, cancel := s.cleanupCtx(ctx)
 		defer cancel()
 		if rerr := gk.Revoke(ctx2, id); rerr != nil {
-			s.logger.Warn("revoke unused gatekeeper session", "session", id)
+			s.logger.Warn("revoke unused gatekeeper session", "session", id, "error", rerr)
 		}
 		return nil, fmt.Errorf("register upstreams: %w", err)
 	}
-	ctx3, cancel := cleanupCtx(ctx)
-	defer cancel()
-	for _, oldID := range old {
-		if err := gk.Revoke(ctx3, oldID); err != nil {
-			s.logger.Warn("revoke previous gatekeeper session", "session", oldID)
-		}
-	}
+	s.revokeOld(ctx, gk, old, start.Add(s.total))
 	s.logger.Info("mcp.rewrite", "aoe_session", req.SessionID, "proxied", plan.Proxied, "dropped", plan.Dropped)
 	return plan.Response(cfg.GatewayURL, token), nil
+}
+
+// revokeOld revokes the previous sessions on the success path. It outlives
+// cancellation of ctx but never the overall deadline, so the reply still
+// reaches AoE before its hook timeout; sessions left over are swept by label
+// on the next launch.
+func (s *Service) revokeOld(ctx context.Context, gk Gatekeeper, old []string, deadline time.Time) {
+	if len(old) == 0 {
+		return
+	}
+	if time.Until(deadline) < s.minRevoke {
+		s.logger.Warn("skipping revoke of previous gatekeeper sessions, out of time", "sessions", old)
+		return
+	}
+	rctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancel()
+	for _, oldID := range old {
+		if err := gk.Revoke(rctx, oldID); err != nil {
+			s.logger.Warn("revoke previous gatekeeper session", "session", oldID, "error", err)
+		}
+	}
 }
