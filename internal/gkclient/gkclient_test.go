@@ -111,7 +111,7 @@ func TestListAndRevoke(t *testing.T) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/sessions":
 			_, _ = w.Write([]byte(`[{"id":"a","label":"aoe:s1"},{"id":"b","label":"other"}]`))
-		case r.Method == "DELETE" && r.URL.Path == "/sessions/gone":
+		case r.Method == "DELETE" && r.URL.Path == "/sessions/dead":
 			w.WriteHeader(404)
 			_, _ = w.Write([]byte(`{"error":"no such session"}`))
 		case r.Method == "DELETE" && r.URL.Path == "/sessions/a":
@@ -127,7 +127,7 @@ func TestListAndRevoke(t *testing.T) {
 	if err := c.Revoke(context.Background(), "a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Revoke(context.Background(), "gone"); err != nil {
+	if err := c.Revoke(context.Background(), "dead"); err != nil {
 		t.Fatalf("404 must count as success: %v", err)
 	}
 }
@@ -158,11 +158,31 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 
 func TestOversizedResponseIsRejected(t *testing.T) {
 	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"id":"a","label":"`))
-		_, _ = w.Write([]byte(strings.Repeat("x", maxResponse+10)))
-		_, _ = w.Write([]byte(`"}]`))
+		_, _ = w.Write([]byte("[]"))
+		_, _ = w.Write([]byte(strings.Repeat(" ", maxResponse+10)))
 	}))
-	if l, err := c.List(context.Background()); err == nil {
-		t.Fatalf("want error, got %v", l)
+	l, err := c.List(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "exceeds") || strings.Contains(err.Error(), "[]") {
+		t.Fatalf("want size error, got %v %v", l, err)
+	}
+}
+
+func TestInvalidIDsFailWithoutRequest(t *testing.T) {
+	var hits atomic.Int32
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(404)
+		_, _ = w.Write([]byte(`{"error":"not found"}`))
+	}))
+	for _, id := range []string{"", "..", ".", "abc/upstreams", "ABC", "a%2fb", strings.Repeat("a", 65)} {
+		if err := c.Revoke(context.Background(), id); err == nil {
+			t.Errorf("Revoke(%q) want error", id)
+		}
+		if err := c.SetUpstreams(context.Background(), id, nil); err == nil {
+			t.Errorf("SetUpstreams(%q) want error", id)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("server saw %d requests", hits.Load())
 	}
 }

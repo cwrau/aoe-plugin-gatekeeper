@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"time"
 
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/pathmap"
@@ -23,6 +24,13 @@ const (
 	requestTimeout = 5 * time.Second
 	maxResponse    = 1 << 20
 )
+
+// idPattern matches gatekeeper session ids (hex). Validating client-side keeps
+// empty or dot ids from turning into router 404s (which Revoke would treat as
+// success) and lets paths be built without escaping.
+var idPattern = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
+
+var errInvalidID = errors.New("invalid gatekeeper session id")
 
 type Client struct{ http *http.Client }
 
@@ -132,11 +140,14 @@ func (c *Client) Register(ctx context.Context, label, profile string, paths []pa
 }
 
 func (c *Client) SetUpstreams(ctx context.Context, id string, defs map[string]rewrite.Server) error {
+	if !idPattern.MatchString(id) {
+		return errInvalidID
+	}
 	body := make(map[string]def, len(defs))
 	for name, s := range defs {
 		body[name] = def{Type: s.Type, Command: s.Command, Args: s.Args, Env: s.Env, URL: s.URL, Headers: s.Headers}
 	}
-	return c.do(ctx, "PUT", "/sessions/"+url.PathEscape(id)+"/upstreams", body, nil)
+	return c.do(ctx, "PUT", "/sessions/"+id+"/upstreams", body, nil)
 }
 
 func (c *Client) List(ctx context.Context) ([]Session, error) {
@@ -148,7 +159,10 @@ func (c *Client) List(ctx context.Context) ([]Session, error) {
 }
 
 func (c *Client) Revoke(ctx context.Context, id string) error {
-	err := c.do(ctx, "DELETE", "/sessions/"+url.PathEscape(id), nil, nil)
+	if !idPattern.MatchString(id) {
+		return errInvalidID
+	}
+	err := c.do(ctx, "DELETE", "/sessions/"+id, nil, nil)
 	var se *StatusError
 	if errors.As(err, &se) && se.Code == http.StatusNotFound {
 		return nil
