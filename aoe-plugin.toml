@@ -2,6 +2,8 @@ id = "io.cwrau.gatekeeper"
 name = "Gatekeeper"
 version = "0.1.0"
 api_version = 15
+# api_version is the real gate: AoE rejects manifests newer than the host
+# supports. aoe_version is only an advisory range.
 aoe_version = ">=1.11.0, <2.0.0"
 description = "Routes a sandboxed session's MCP servers through gatekeeper-mcp so credentials stay on the host and tool calls follow its approval policy."
 
@@ -18,7 +20,10 @@ kind = "command"
 command = [".aoe-build/gatekeeper-worker"]
 
 [[runtime.build]]
-command = ["go", "build", "-o", ".aoe-build/gatekeeper-worker", "./cmd/gatekeeper-worker"]
+# GOWORK=off (go build has no -workfile flag): the worker module has no
+# dependencies; ignore go.work so the build never resolves the magefiles module
+# graph or rewrites go.work.sum. The manifest has no env key, hence env(1).
+command = ["env", "GOWORK=off", "go", "build", "-o", ".aoe-build/gatekeeper-worker", "./cmd/gatekeeper-worker"]
 platforms = ["linux", "macos"]
 
 [hooks.mcp_rewrite]

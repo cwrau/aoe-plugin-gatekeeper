@@ -12,14 +12,15 @@ import (
 // Default is what `go run -C magefiles mage.go -w ..` (no target) runs.
 var Default = Check
 
-// workerBinary matches aoe-plugin.toml's [[runtime.build]] command exactly.
+// workerBinary is the output path of aoe-plugin.toml's [[runtime.build]] command.
 const workerBinary = ".aoe-build/gatekeeper-worker"
 
 const golangciLintPkg = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
 
 // Build compiles the plugin worker binary.
 func Build() error {
-	return sh.RunV("go", "build", "-o", workerBinary, "./cmd/gatekeeper-worker")
+	// GOWORK=off mirrors the manifest build: independent of go.work.
+	return sh.RunWithV(map[string]string{"GOWORK": "off"}, "go", "build", "-o", workerBinary, "./cmd/gatekeeper-worker")
 }
 
 // Test runs the full test suite.
