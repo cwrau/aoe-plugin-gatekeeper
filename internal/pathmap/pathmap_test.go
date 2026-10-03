@@ -1,18 +1,30 @@
 package pathmap
 
-import "testing"
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
 
 func TestPairsKeepsOrderAndBothWorktreeMounts(t *testing.T) {
 	got, err := Pairs([]Mount{
-		{Host: "/h/repo", Container: "/workspace/repo"},
-		{Host: "/h/wt", Container: "/workspace/wt", ReadOnly: false},
+		{Host: "/h/z", Container: "/workspace/z"},
+		{Host: "/h/a", Container: "/workspace/a", ReadOnly: false},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Pair{{"/workspace/repo", "/h/repo"}, {"/workspace/wt", "/h/wt"}}
-	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("got %v", got)
+	want := []Pair{{"/workspace/z", "/h/z"}, {"/workspace/a", "/h/a"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestPairsIncludesReadOnlyMounts(t *testing.T) {
+	got, err := Pairs([]Mount{{Host: "/h/ro", Container: "/workspace/ro", ReadOnly: true}})
+	if err != nil || !slices.Equal(got, []Pair{{"/workspace/ro", "/h/ro"}}) {
+		t.Fatalf("got %v, %v", got, err)
 	}
 }
 
@@ -28,10 +40,54 @@ func TestPairsSkipsUnusableAndDuplicates(t *testing.T) {
 	}
 }
 
+func TestPairsUnusableMountDoesNotShadowLaterDuplicate(t *testing.T) {
+	got, err := Pairs([]Mount{
+		{Host: "relative", Container: "/workspace/b"},
+		{Host: "/h/b", Container: "/workspace/b"},
+	})
+	if err != nil || !slices.Equal(got, []Pair{{"/workspace/b", "/h/b"}}) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+func TestPairsSkipsPathsGatekeeperRejects(t *testing.T) {
+	bad := map[string]string{
+		"trailing slash": "/x/",
+		"dotdot":         "/x/../y",
+		"double slash":   "/x//y",
+		"control char":   "/x/\x07y",
+		"newline":        "/x/\ny",
+		"too long":       "/" + strings.Repeat("a", 4096),
+		"invalid utf8":   "/x/\xff",
+	}
+	valid := Mount{Host: "/h/ok", Container: "/workspace/ok"}
+	want := []Pair{{"/workspace/ok", "/h/ok"}}
+	for name, p := range bad {
+		for side, m := range map[string]Mount{
+			"host":      {Host: p, Container: "/workspace/bad"},
+			"container": {Host: "/h/bad", Container: p},
+		} {
+			got, err := Pairs([]Mount{m, valid})
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("%s/%s: got %v, %v", name, side, got, err)
+			}
+		}
+	}
+}
+
+func TestPairsAcceptsMaxLengthPath(t *testing.T) {
+	p := "/" + strings.Repeat("a", 4095)
+	got, err := Pairs([]Mount{{Host: p, Container: "/workspace/a"}})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
 func TestPairsErrorsWhenNothingUsable(t *testing.T) {
 	for _, in := range [][]Mount{nil, {}, {{Host: "x", Container: "/y"}}} {
-		if _, err := Pairs(in); err == nil {
-			t.Errorf("want error for %v", in)
+		got, err := Pairs(in)
+		if !errors.Is(err, ErrNoMounts) || got != nil {
+			t.Errorf("want ErrNoMounts and nil for %v, got %v, %v", in, got, err)
 		}
 	}
 }
