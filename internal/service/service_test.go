@@ -304,6 +304,7 @@ func TestSettingsErrorFailsTheHook(t *testing.T) {
 func TestCancelledContextStillCleansUp(t *testing.T) {
 	gk := newFake()
 	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
+	gk.active["old1"] = true
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(&cancelOnSet{fakeGK: gk, cancel: cancel}, func(context.Context) (Settings, error) {
 		return Settings{GatewayURL: "http://gw:8787", Profile: "dev", Expiry: time.Hour}, nil
