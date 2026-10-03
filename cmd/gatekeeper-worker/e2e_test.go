@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,7 +69,7 @@ func startFakeAdmin(t *testing.T) (*fakeAdmin, string) {
 		f.record(r)
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/sessions":
-			_, _ = w.Write([]byte(`[{"id":"01d5e55","label":"aoe:sess-1"},{"id":"foreign","label":"aoe:other"}]`))
+			_, _ = w.Write([]byte(`[{"id":"01d5e55","label":"aoe:sess-1"},{"id":"0f0f0f0f0f0f0f0f","label":"aoe:other"}]`))
 		case r.Method == "POST" && r.URL.Path == "/sessions":
 			_, _ = w.Write([]byte(`{"id":"4e55e55","token":"tok-new"}`))
 		case r.Method == "PUT" && r.URL.Path == "/sessions/4e55e55/upstreams":
@@ -85,22 +86,46 @@ func startFakeAdmin(t *testing.T) (*fakeAdmin, string) {
 	return f, sock
 }
 
-// runWorker wires the real service over pipes, plays the AoE host (answering
-// config.get from values) and returns the single reply line to the request.
-func runWorker(t *testing.T, values map[string]string, request string) (string, int) {
+// syncBuffer is a goroutine-safe log sink.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// runWorkerSeq wires the real service over pipes, plays the AoE host and sends
+// the requests one after another on a single connection. config.get is
+// answered from valueSets[i] while request i is in flight. It returns the
+// reply line per request, the total config.get count and everything the
+// worker logged at Debug level.
+func runWorkerSeq(t *testing.T, valueSets []map[string]string, requests []string) ([]string, int, string) {
 	t.Helper()
 	workerOutR, workerOutW := io.Pipe() // worker stdout -> host
 	hostOutR, hostOutW := io.Pipe()     // host -> worker stdin
 
+	var logs syncBuffer
 	conn := jsonrpc.NewConn(workerOutW)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	conn.Handle("mcp.rewrite", newService(conn, func(string) string { return "" }, logger).Rewrite)
 	done := make(chan error, 1)
 	go func() { done <- conn.Serve(context.Background(), hostOutR) }()
 
 	var configGets atomic.Int32
-	replies := make(chan string, 1)
-	go func() {
+	var current atomic.Int32
+	replies := make(chan string, len(requests))
+	var scanDone sync.WaitGroup
+	scanDone.Go(func() {
 		sc := bufio.NewScanner(workerOutR)
 		sc.Buffer(make([]byte, 64<<10), 8<<20)
 		for sc.Scan() {
@@ -112,7 +137,7 @@ func runWorker(t *testing.T, values map[string]string, request string) (string, 
 				} `json:"params"`
 			}
 			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
-				t.Errorf("non-JSON line on worker stdout: %q", sc.Text())
+				t.Errorf("non-JSON line on worker stdout (%d bytes)", len(sc.Bytes()))
 				continue
 			}
 			if m.Method != "config.get" {
@@ -120,25 +145,31 @@ func runWorker(t *testing.T, values map[string]string, request string) (string, 
 				continue
 			}
 			configGets.Add(1)
-			v, ok := values[m.Params.Key]
+			v, ok := valueSets[current.Load()][m.Params.Key]
 			if !ok {
 				v = "null"
 			}
 			_, _ = io.WriteString(hostOutW, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":{"value":`+v+`,"revision":1}}`+"\n")
 		}
-	}()
+		if err := sc.Err(); err != nil {
+			t.Errorf("scan worker stdout: %v", err)
+		}
+	})
 
-	if _, err := io.WriteString(hostOutW, request+"\n"); err != nil {
-		t.Fatal(err)
-	}
-	var line string
-	select {
-	case line = <-replies:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no reply from worker")
+	var lines []string
+	for i, request := range requests {
+		current.Store(int32(i))
+		if _, err := io.WriteString(hostOutW, request+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case line := <-replies:
+			lines = append(lines, line)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no reply from worker to request %d", i)
+		}
 	}
 	_ = hostOutW.Close()
-	defer func() { _ = workerOutW.Close() }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -147,16 +178,41 @@ func runWorker(t *testing.T, values map[string]string, request string) (string, 
 	case <-time.After(5 * time.Second):
 		t.Error("serve did not return after stdin close")
 	}
-	return line, int(configGets.Load())
+	_ = workerOutW.Close()
+	scanDone.Wait()
+	return lines, int(configGets.Load()), logs.String()
+}
+
+// runWorker sends one request and returns its reply, the config.get count and
+// the worker log.
+func runWorker(t *testing.T, values map[string]string, request string) (string, int, string) {
+	t.Helper()
+	lines, gets, logs := runWorkerSeq(t, []map[string]string{values}, []string{request})
+	return lines[0], gets, logs
+}
+
+// secretFree fails if any secret-bearing value occurs in out, naming only the
+// label and lengths so a failure never prints the secret itself.
+func secretFree(t *testing.T, label, out string) {
+	t.Helper()
+	for _, bad := range []string{e2eSecret, "tok-new", "ha-mcp", "uvx", "fs-mcp"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("%s (%d bytes) contains a %d-byte secret/definition value", label, len(out), len(bad))
+		}
+	}
 }
 
 func TestEndToEndRewrite(t *testing.T) {
 	admin, sock := startFakeAdmin(t)
 	sockJSON, _ := json.Marshal(sock)
-	line, gets := runWorker(t, map[string]string{
+	line, gets, logs := runWorker(t, map[string]string{
 		"admin_socket": string(sockJSON),
 		"rules":        `[{"match":"fs","mode":"passthrough"}]`,
 	}, e2eRequest)
+	if !strings.Contains(logs, "mcp.rewrite") {
+		t.Errorf("worker logged nothing about the call (%d bytes)", len(logs))
+	}
+	secretFree(t, "worker log", logs)
 	if gets != 5 {
 		t.Errorf("config.get calls: %d, want 5", gets)
 	}
@@ -174,10 +230,10 @@ func TestEndToEndRewrite(t *testing.T) {
 		Error json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal([]byte(line), &reply); err != nil {
-		t.Fatalf("%v: %s", err, line)
+		t.Fatalf("%v (%d bytes)", err, len(line))
 	}
 	if reply.ID != "h-1" || reply.Result == nil || reply.Error != nil {
-		t.Fatalf("bad reply: %s", line)
+		t.Fatalf("bad reply (%d bytes)", len(line))
 	}
 	urls := map[string]string{}
 	for _, a := range reply.Result.Add {
@@ -193,18 +249,18 @@ func TestEndToEndRewrite(t *testing.T) {
 		t.Fatalf("drop: %v", reply.Result.Drop)
 	}
 	if strings.Contains(line, e2eSecret) {
-		t.Fatalf("secret leaked into reply: %s", line)
+		t.Fatalf("secret leaked into reply (%d bytes)", len(line))
 	}
 
 	reqs := admin.snapshot()
 	want := []string{"GET /sessions", "POST /sessions", "PUT /sessions/4e55e55/upstreams", "DELETE /sessions/01d5e55"}
-	if len(reqs) != len(want) {
-		t.Fatalf("admin requests: %+v", reqs)
+	var got []string
+	for _, r := range reqs {
+		got = append(got, r.method+" "+r.path)
 	}
-	for i, w := range want {
-		if got := reqs[i].method + " " + reqs[i].path; got != w {
-			t.Fatalf("request %d: got %q want %q (all: %+v)", i, got, w, reqs)
-		}
+	// Exact list: in particular no DELETE for the foreign-labelled session.
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("admin requests: got %q want %q", got, want)
 	}
 	var post struct {
 		Label   string `json:"label"`
@@ -219,7 +275,7 @@ func TestEndToEndRewrite(t *testing.T) {
 	if post.Label != "aoe:sess-1" || len(post.PathMap) != 2 ||
 		post.PathMap[0].Container != "/workspace/proj" || post.PathMap[0].Host != "/h/proj" ||
 		post.PathMap[1].Container != "/workspace/other" || post.PathMap[1].Host != "/h/other" {
-		t.Fatalf("register body: %s", reqs[1].body)
+		t.Fatalf("register body does not match (%d bytes)", len(reqs[1].body))
 	}
 	var upstreams map[string]struct {
 		Command string            `json:"command"`
@@ -229,13 +285,21 @@ func TestEndToEndRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(upstreams) != 1 || upstreams["ha"].Command != "uvx" || upstreams["ha"].Env["HA_TOKEN"] != e2eSecret {
-		t.Fatalf("upstreams body: %s", reqs[2].body)
+		names := make([]string, 0, len(upstreams))
+		for n := range upstreams {
+			names = append(names, n)
+		}
+		t.Fatalf("upstreams body mismatch: names %v, ha command %q, body %d bytes", names, upstreams["ha"].Command, len(reqs[2].body))
 	}
 }
 
 func TestEndToEndGatekeeperDownFailsClosed(t *testing.T) {
 	missing, _ := json.Marshal(filepath.Join(t.TempDir(), "missing.sock"))
-	line, _ := runWorker(t, map[string]string{"admin_socket": string(missing)}, e2eRequest)
+	line, _, logs := runWorker(t, map[string]string{"admin_socket": string(missing)}, e2eRequest)
+	secretFree(t, "worker log", logs)
+	if !strings.Contains(logs, "mcp.rewrite failed") {
+		t.Errorf("failure reason not logged (%d bytes)", len(logs))
+	}
 
 	var reply struct {
 		ID     string          `json:"id"`
@@ -245,12 +309,50 @@ func TestEndToEndGatekeeperDownFailsClosed(t *testing.T) {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal([]byte(line), &reply); err != nil {
-		t.Fatalf("%v: %s", err, line)
+		t.Fatalf("%v (%d bytes)", err, len(line))
 	}
 	if reply.ID != "h-1" || reply.Error == nil || reply.Error.Message == "" || reply.Result != nil {
-		t.Fatalf("want error reply without result: %s", line)
+		t.Fatalf("want error reply without result (%d bytes)", len(line))
 	}
 	if strings.Contains(line, e2eSecret) {
-		t.Fatalf("secret leaked into error reply: %s", line)
+		t.Fatalf("secret leaked into error reply (%d bytes)", len(line))
+	}
+}
+
+func TestEndToEndSettingsAreReReadPerCall(t *testing.T) {
+	_, sock := startFakeAdmin(t)
+	sockJSON, _ := json.Marshal(sock)
+	first := map[string]string{"admin_socket": string(sockJSON), "rules": `[{"match":"fs","mode":"passthrough"}]`}
+	second := map[string]string{"admin_socket": string(sockJSON), "rules": `[{"match":"ha","mode":"drop"}]`}
+	lines, gets, logs := runWorkerSeq(t, []map[string]string{first, second}, []string{e2eRequest, strings.Replace(e2eRequest, `"h-1"`, `"h-2"`, 1)})
+	if gets != 10 {
+		t.Errorf("config.get calls: %d, want 10 (5 per call, nothing cached)", gets)
+	}
+	secretFree(t, "worker log", logs)
+
+	names := func(line string) []string {
+		var reply struct {
+			Result *struct {
+				Add []struct {
+					Name string `json:"name"`
+				} `json:"add"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(line), &reply); err != nil || reply.Result == nil {
+			t.Fatalf("bad reply (%d bytes): %v", len(line), err)
+		}
+		var out []string
+		for _, a := range reply.Result.Add {
+			out = append(out, a.Name)
+		}
+		sort.Strings(out)
+		return out
+	}
+	// First rules: fs passthrough, ha proxied. Second rules: ha dropped, fs proxied.
+	if got := strings.Join(names(lines[0]), ","); got != "gatekeeper,ha" {
+		t.Errorf("first reply adds %s", got)
+	}
+	if got := strings.Join(names(lines[1]), ","); got != "fs,gatekeeper" {
+		t.Errorf("second reply adds %s, want it to follow the new rules", got)
 	}
 }
