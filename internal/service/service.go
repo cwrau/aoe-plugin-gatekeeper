@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sync"
 	"time"
 
@@ -20,6 +21,16 @@ import (
 // cleanupTimeout bounds the calls made after a successful Register, which must
 // complete even if the hook context was cancelled.
 const cleanupTimeout = 5 * time.Second
+
+// maxExpiry is the longest session lifetime the plugin will request.
+const maxExpiry = 720 * time.Hour
+
+var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,120}$`)
+
+// cleanupCtx returns a fresh context that outlives cancellation of ctx.
+func cleanupCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+}
 
 // Gatekeeper is the subset of the gatekeeper admin API the service needs.
 type Gatekeeper interface {
@@ -76,12 +87,18 @@ func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, err
 	if req.SessionID == "" {
 		return nil, errors.New("mcp.rewrite request has no session_id")
 	}
+	if !sessionIDPattern.MatchString(req.SessionID) {
+		return nil, errors.New("mcp.rewrite request has an invalid session_id")
+	}
 	if !req.Sandboxed {
 		return nil, errors.New("gatekeeper plugin only serves sandboxed sessions")
 	}
 	cfg, err := s.settings(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("plugin settings: %w", err)
+	}
+	if cfg.Expiry <= 0 || cfg.Expiry > maxExpiry {
+		return nil, errors.New("plugin settings: session expiry must be positive and at most 720h")
 	}
 	plan, err := rewrite.MakePlan(req, cfg.Rules)
 	if err != nil {
@@ -115,18 +132,20 @@ func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, err
 		return nil, fmt.Errorf("register gatekeeper session: %w", err)
 	}
 
-	// From here on a session exists; finish cleanup even if ctx is cancelled.
-	ctx2, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-	defer cancel()
-
+	// From here on a session exists; each cleanup phase gets a fresh context
+	// so it completes even if ctx is cancelled or SetUpstreams ate the time.
 	if err := s.gk.SetUpstreams(ctx, id, plan.Upstreams); err != nil {
+		ctx2, cancel := cleanupCtx(ctx)
+		defer cancel()
 		if rerr := s.gk.Revoke(ctx2, id); rerr != nil {
 			s.logger.Warn("revoke unused gatekeeper session", "session", id)
 		}
 		return nil, fmt.Errorf("register upstreams: %w", err)
 	}
+	ctx3, cancel := cleanupCtx(ctx)
+	defer cancel()
 	for _, oldID := range old {
-		if err := s.gk.Revoke(ctx2, oldID); err != nil {
+		if err := s.gk.Revoke(ctx3, oldID); err != nil {
 			s.logger.Warn("revoke previous gatekeeper session", "session", oldID)
 		}
 	}
