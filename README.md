@@ -3,8 +3,9 @@
 An Agent of Empires (AoE) plugin that
 routes a sandboxed session's MCP servers through
 gatekeeper-mcp. Credentials stay on
-the host: the sandbox only gets URLs and a short-lived bearer token, and tool
-calls follow gatekeeper's approval policy.
+the host: the sandbox only gets URLs and a per-launch bearer token (default
+expiry 720 h, revoked on the next launch), and tool calls follow gatekeeper's
+approval policy.
 
 On every launch and resume (`mcp.rewrite` hook) the worker:
 
@@ -48,7 +49,9 @@ launch. An invalid setting fails the hook; there is no fallback.
 ## Rules
 
 `match` is a case-sensitive glob on the MCP server name (`*` any characters,
-`?` one). Modes:
+`?` one). `[`, `\` and the other glob characters are glob syntax too, so a
+literal-looking rule such as `db[1]` or `a\b` can match more (or other) names than
+intended. Modes:
 
 - `proxy` (default for unmatched servers): gatekeeper runs the server on the host.
 - `passthrough`: the sandbox keeps the server exactly as AoE resolved it.
@@ -59,6 +62,9 @@ launch. An invalid setting fails the hook; there is no fallback.
 Rules match by server NAME ONLY. A project `.mcp.json` server whose name
 matches a passthrough glob goes into the sandbox unproxied with whatever env it
 carries. Over-broad globs such as `*` passthrough are dangerous.
+
+gatekeeper accepts at most 64 upstream definitions per session (and caps the
+request body size); above that the hook fails.
 
 ## Security model and limits
 
@@ -72,12 +78,18 @@ carries. Over-broad globs such as `*` passthrough are dangerous.
 - Known AoE gap: for non-Claude agents, AoE copies their MCP config files into
   the sandbox verbatim, and `.mcp.json` files inside Claude's copied `plugins/`
   directory are copied as they are. The hook does not cover either.
-
+- Hook order matters: a plugin with a higher `order` than 1000 (or order 1000
+  and a plugin id sorting after `io.cwrau.gatekeeper`) runs after this hook and
+  can add unproxied servers.
 - The plugin sees MCP secrets: the `mcp.rewrite` grant delivers every server
   definition, env and header values included, to the worker.
 - Secrets are sent only to gatekeeper's admin socket. They are never logged and
-  never returned to the host; error messages name keys and servers, not values.
-- Sessions are rotated on every launch; the configured session expiry (default 720 h) is only a backstop.
+  never returned to the host. Errors name keys and servers, never values, but
+  AoE discards a failed hook's error text and only records a rejection, so the
+  reason is in the worker's log: stderr, which AoE writes to a per-worker file
+  under `<app_dir>/plugin-workers/` (AoE's app data directory).
+- Sessions are rotated on every launch; the configured session expiry (default
+  720 h) is only a backstop.
 
 ## Known limits
 
