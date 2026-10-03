@@ -25,6 +25,11 @@ const cleanupTimeout = 5 * time.Second
 // maxExpiry is the longest session lifetime the plugin will request.
 const maxExpiry = 720 * time.Hour
 
+// rewriteBudget bounds one Rewrite (settings, List, Register, SetUpstreams) well
+// below the manifest hook timeout of 10 s, so the worker never keeps working on
+// a call AoE already gave up on. Cleanup is not bound by it.
+const rewriteBudget = 8 * time.Second
+
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,120}$`)
 
 // cleanupCtx returns a fresh context that outlives cancellation of ctx.
@@ -52,6 +57,7 @@ type Settings struct {
 type Service struct {
 	setup  func(context.Context) (Settings, Gatekeeper, error)
 	logger *slog.Logger
+	budget time.Duration
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -68,7 +74,7 @@ func New(gk Gatekeeper, settings func(context.Context) (Settings, error), logger
 // NewWithSetup builds a Service whose settings and Gatekeeper come from one
 // per-call setup function, so settings are loaded exactly once per Rewrite.
 func NewWithSetup(setup func(context.Context) (Settings, Gatekeeper, error), logger *slog.Logger) *Service {
-	return &Service{setup: setup, logger: logger, locks: map[string]*sync.Mutex{}}
+	return &Service{setup: setup, logger: logger, budget: rewriteBudget, locks: map[string]*sync.Mutex{}}
 }
 
 func (s *Service) lockFor(id string) *sync.Mutex {
@@ -88,6 +94,8 @@ func label(sessionID string) string { return "aoe:" + sessionID }
 // host to forward zero servers; nothing here ever returns an original server.
 // Returned errors travel to the host verbatim and must stay secret-free.
 func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, error) {
+	ctx, cancelBudget := context.WithTimeout(ctx, s.budget)
+	defer cancelBudget()
 	var req rewrite.Request
 	if err := json.Unmarshal(params, &req); err != nil {
 		return nil, errors.New("invalid mcp.rewrite request")

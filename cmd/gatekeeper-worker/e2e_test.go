@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,7 +54,12 @@ func (f *fakeAdmin) snapshot() []recorded {
 func startFakeAdmin(t *testing.T) (*fakeAdmin, string) {
 	t.Helper()
 	f := &fakeAdmin{}
-	sock := filepath.Join(t.TempDir(), "admin.sock")
+	dir, err := os.MkdirTemp("", "gk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "admin.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +87,7 @@ func startFakeAdmin(t *testing.T) (*fakeAdmin, string) {
 
 // runWorker wires the real service over pipes, plays the AoE host (answering
 // config.get from values) and returns the single reply line to the request.
-func runWorker(t *testing.T, values map[string]string, request string) string {
+func runWorker(t *testing.T, values map[string]string, request string) (string, int) {
 	t.Helper()
 	workerOutR, workerOutW := io.Pipe() // worker stdout -> host
 	hostOutR, hostOutW := io.Pipe()     // host -> worker stdin
@@ -91,6 +98,7 @@ func runWorker(t *testing.T, values map[string]string, request string) string {
 	done := make(chan error, 1)
 	go func() { done <- conn.Serve(context.Background(), hostOutR) }()
 
+	var configGets atomic.Int32
 	replies := make(chan string, 1)
 	go func() {
 		sc := bufio.NewScanner(workerOutR)
@@ -111,11 +119,12 @@ func runWorker(t *testing.T, values map[string]string, request string) string {
 				replies <- sc.Text()
 				continue
 			}
+			configGets.Add(1)
 			v, ok := values[m.Params.Key]
 			if !ok {
 				v = "null"
 			}
-			_, _ = io.WriteString(hostOutW, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":{"value":`+v+`}}`+"\n")
+			_, _ = io.WriteString(hostOutW, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":{"value":`+v+`,"revision":1}}`+"\n")
 		}
 	}()
 
@@ -129,6 +138,7 @@ func runWorker(t *testing.T, values map[string]string, request string) string {
 		t.Fatal("no reply from worker")
 	}
 	_ = hostOutW.Close()
+	defer func() { _ = workerOutW.Close() }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -137,16 +147,19 @@ func runWorker(t *testing.T, values map[string]string, request string) string {
 	case <-time.After(5 * time.Second):
 		t.Error("serve did not return after stdin close")
 	}
-	return line
+	return line, int(configGets.Load())
 }
 
 func TestEndToEndRewrite(t *testing.T) {
 	admin, sock := startFakeAdmin(t)
 	sockJSON, _ := json.Marshal(sock)
-	line := runWorker(t, map[string]string{
+	line, gets := runWorker(t, map[string]string{
 		"admin_socket": string(sockJSON),
 		"rules":        `[{"match":"fs","mode":"passthrough"}]`,
 	}, e2eRequest)
+	if gets != 5 {
+		t.Errorf("config.get calls: %d, want 5", gets)
+	}
 
 	var reply struct {
 		ID     string `json:"id"`
@@ -222,7 +235,7 @@ func TestEndToEndRewrite(t *testing.T) {
 
 func TestEndToEndGatekeeperDownFailsClosed(t *testing.T) {
 	missing, _ := json.Marshal(filepath.Join(t.TempDir(), "missing.sock"))
-	line := runWorker(t, map[string]string{"admin_socket": string(missing)}, e2eRequest)
+	line, _ := runWorker(t, map[string]string{"admin_socket": string(missing)}, e2eRequest)
 
 	var reply struct {
 		ID     string          `json:"id"`

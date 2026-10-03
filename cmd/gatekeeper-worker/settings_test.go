@@ -119,3 +119,36 @@ func TestLoadSettingsHonoursContextDeadline(t *testing.T) {
 		t.Fatalf("took %s", time.Since(start))
 	}
 }
+
+func TestLoadSettingsRejectsBadAdminSocket(t *testing.T) {
+	for _, v := range []string{`"rel/admin.sock"`, `"/tmp/a\u0000b.sock"`, `5`} {
+		_, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"admin_socket": v}, nil), env(nil))
+		if err == nil || strings.Contains(err.Error(), "rel/admin") {
+			t.Errorf("%s: err %v", v, err)
+		}
+	}
+}
+
+func TestLoadSettingsRejectsForceQueryURL(t *testing.T) {
+	_, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"gateway_url": `"http://gw:1/?"`}, nil), env(map[string]string{"XDG_RUNTIME_DIR": "/r"}))
+	if err == nil {
+		t.Fatal("want error")
+	}
+}
+
+func TestLoadSettingsOwnDeadline(t *testing.T) {
+	old := settingsTimeout
+	settingsTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { settingsTimeout = old })
+	blocked := func(ctx context.Context, _ string, _ any) (json.RawMessage, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+	if _, _, err := loadSettings(context.Background(), blocked, env(map[string]string{"XDG_RUNTIME_DIR": "/r"})); err == nil {
+		t.Fatal("want error")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("took %s", time.Since(start))
+	}
+}

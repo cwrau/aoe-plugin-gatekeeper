@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"os/signal"
 
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/gkclient"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/jsonrpc"
@@ -29,13 +28,11 @@ func main() {
 	// stdout carries JSON-RPC lines only; everything else goes to stderr.
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slog.SetDefault(logger)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 
 	conn := jsonrpc.NewConn(os.Stdout)
 	conn.Handle("mcp.rewrite", newService(conn, os.Getenv, logger).Rewrite)
 
-	err := conn.Serve(ctx, os.Stdin)
-	stop()
+	err := conn.Serve(context.Background(), os.Stdin)
 	if err != nil {
 		logger.Error("read stdin", "error", err)
 		os.Exit(1)

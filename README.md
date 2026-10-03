@@ -16,7 +16,9 @@ On every launch and resume (`mcp.rewrite` hook) the worker:
 4. replaces the servers in the sandbox with `<gateway_url>/mcp/<name>` entries
    plus the `gatekeeper` core entry.
 
-If anything fails, the hook fails closed: the host forwards zero servers.
+If the hook errors, AoE forwards zero servers for that sandboxed session (see
+"Security model and limits"). A failed revoke of the previous gatekeeper session
+is only logged; the hook still succeeds.
 
 ## Install
 
@@ -58,13 +60,24 @@ Rules match by server NAME ONLY. A project `.mcp.json` server whose name
 matches a passthrough glob goes into the sandbox unproxied with whatever env it
 carries. Over-broad globs such as `*` passthrough are dangerous.
 
-## Security notes
+## Security model and limits
+
+- Fail-closed holds only while the plugin is ACTIVE: on a hook error (no worker
+  in time, error reply, invalid reply) AoE forwards zero MCP servers for the
+  sandboxed session.
+- While the plugin is INACTIVE (disabled, failed to load, or awaiting
+  re-approval after an update changed its manifest hash) no hook runs and
+  sandboxes get the full resolved MCP set, secrets included. After every plugin
+  update, re-approve it before launching sandboxed sessions.
+- Known AoE gap: for non-Claude agents, AoE copies their MCP config files into
+  the sandbox verbatim, and `.mcp.json` files inside Claude's copied `plugins/`
+  directory are copied as they are. The hook does not cover either.
 
 - The plugin sees MCP secrets: the `mcp.rewrite` grant delivers every server
   definition, env and header values included, to the worker.
 - Secrets are sent only to gatekeeper's admin socket. They are never logged and
   never returned to the host; error messages name keys and servers, not values.
-- Sessions are rotated on every launch; the 720 h expiry is only a backstop.
+- Sessions are rotated on every launch; the configured session expiry (default 720 h) is only a backstop.
 
 ## Known limits
 

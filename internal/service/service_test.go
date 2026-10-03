@@ -395,3 +395,59 @@ func TestNewWithSetupRunsOncePerRewrite(t *testing.T) {
 		t.Fatalf("setup ran %d times", calls)
 	}
 }
+
+// blockRegister blocks Register until its context is done.
+type blockRegister struct{ *fakeGK }
+
+func (b *blockRegister) Register(ctx context.Context, _, _ string, _ []pathmap.Pair, _ time.Duration) (string, string, error) {
+	<-ctx.Done()
+	return "", "", ctx.Err()
+}
+
+func budgetSvc(gk Gatekeeper) *Service {
+	s := New(gk, func(context.Context) (Settings, error) {
+		return Settings{GatewayURL: "http://gw:8787", Expiry: time.Hour}, nil
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s.budget = 50 * time.Millisecond
+	return s
+}
+
+func TestRewriteBudgetStopsBlockedRegister(t *testing.T) {
+	gk := newFake()
+	start := time.Now()
+	_, err := budgetSvc(&blockRegister{gk}).Rewrite(context.Background(), req("s1"))
+	if err == nil || time.Since(start) > 2*time.Second {
+		t.Fatalf("err=%v after %s", err, time.Since(start))
+	}
+	for _, c := range gk.calls {
+		if strings.HasPrefix(c, "set:") {
+			t.Fatalf("SetUpstreams must not run: %v", gk.calls)
+		}
+	}
+}
+
+// blockSet blocks SetUpstreams until its context is done.
+type blockSet struct{ *fakeGK }
+
+func (b *blockSet) SetUpstreams(ctx context.Context, _ string, _ map[string]rewrite.Server) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRewriteBudgetExpiryDuringSetUpstreamsStillRevokes(t *testing.T) {
+	gk := newFake()
+	if _, err := budgetSvc(&blockSet{gk}).Rewrite(context.Background(), req("s1")); err == nil {
+		t.Fatal("want error")
+	}
+	if gk.active["new1"] {
+		t.Fatalf("new session must be revoked: %v", gk.calls)
+	}
+}
+
+// Revoke fails when handed a done context, proving cleanup uses a live one.
+func (b *blockSet) Revoke(ctx context.Context, id string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return b.fakeGK.Revoke(ctx, id)
+}

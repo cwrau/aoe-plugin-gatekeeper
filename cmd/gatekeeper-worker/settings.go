@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,9 +18,11 @@ import (
 const (
 	defaultGateway = "http://host.containers.internal:8787"
 	maxExpiryHours = 720
-	// settingsTimeout bounds the whole settings load, well below the hook's 10 s.
-	settingsTimeout = 4 * time.Second
 )
+
+// settingsTimeout bounds the whole settings load, well below the hook's 10 s.
+// A variable so tests can shrink it.
+var settingsTimeout = 4 * time.Second
 
 // settingKeys are all keys loadSettings reads, fetched concurrently.
 var settingKeys = []string{"gateway_url", "profile", "session_expiry_hours", "rules", "admin_socket"}
@@ -145,6 +148,9 @@ func loadSettings(ctx context.Context, call callFunc, getenv func(string) string
 			return s, "", errors.New("admin_socket is unset and XDG_RUNTIME_DIR is empty")
 		}
 		sock = filepath.Join(dir, "gatekeeper", "admin.sock")
+	}
+	if !filepath.IsAbs(sock) || strings.ContainsRune(sock, 0) {
+		return s, "", errors.New("setting admin_socket must be an absolute path")
 	}
 	return s, sock, nil
 }
