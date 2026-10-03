@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 )
 
@@ -42,7 +43,12 @@ type Conn struct {
 	pending  map[int]chan envelope
 	handlers map[string]Handler
 	notifies map[string]func(json.RawMessage)
+
+	closed    chan struct{}
+	closeOnce sync.Once
 }
+
+var errInternal = &RPCError{Code: -32603, Message: "internal error"}
 
 func NewConn(out io.Writer) *Conn {
 	return &Conn{
@@ -51,6 +57,7 @@ func NewConn(out io.Writer) *Conn {
 		pending:  map[int]chan envelope{},
 		handlers: map[string]Handler{},
 		notifies: map[string]func(json.RawMessage){},
+		closed:   make(chan struct{}),
 	}
 }
 
@@ -73,13 +80,19 @@ func (c *Conn) write(msg map[string]any) error {
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
+	return c.writeLine(data)
+}
+
+func (c *Conn) writeLine(data []byte) error {
+	data = append(data[:len(data):len(data)], '\n')
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	_, err = c.out.Write(data)
+	_, err := c.out.Write(data)
 	return err
 }
 
+// reply marshals the response first so an unmarshalable result still yields an
+// error reply instead of silence. Write errors cannot be answered and are dropped.
 func (c *Conn) reply(id json.RawMessage, result any, herr error) {
 	msg := map[string]any{"jsonrpc": "2.0", "id": id}
 	if herr != nil {
@@ -91,7 +104,26 @@ func (c *Conn) reply(id json.RawMessage, result any, herr error) {
 	} else {
 		msg["result"] = result
 	}
-	_ = c.write(msg)
+	data, err := json.Marshal(msg)
+	if err != nil {
+		data, err = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "error": errInternal})
+		if err != nil {
+			return
+		}
+	}
+	_ = c.writeLine(data)
+}
+
+// safeCall runs h, converting a panic into a fixed internal error. The panic
+// value is deliberately neither replied nor logged, as it may hold secrets.
+func safeCall(ctx context.Context, method string, h Handler, params json.RawMessage) (res any, err error) {
+	defer func() {
+		if recover() != nil {
+			slog.Error("handler panicked", "method", method)
+			res, err = nil, errInternal
+		}
+	}()
+	return h(ctx, params)
 }
 
 // Call sends a worker-initiated request and waits for the matching reply, which
@@ -117,20 +149,37 @@ func (c *Conn) Call(ctx context.Context, method string, params any) (json.RawMes
 			return nil, fmt.Errorf("%s: %w", method, env.Error)
 		}
 		return env.Result, nil
+	case <-c.closed:
+		return nil, fmt.Errorf("%s: connection closed", method)
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%s: %w", method, ctx.Err())
 	}
 }
 
 // Serve reads until EOF or ctx is done. Handlers run on their own goroutines.
+// When it returns, handler contexts are cancelled and pending Calls fail.
 func (c *Conn) Serve(ctx context.Context, in io.Reader) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer c.closeOnce.Do(func() { close(c.closed) })
+	defer cancel()
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), maxLine)
 	for sc.Scan() {
 		line := append([]byte(nil), sc.Bytes()...)
-		var env envelope
-		if json.Unmarshal(line, &env) != nil {
+		var head struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(line, &head) != nil {
 			continue
+		}
+		var env envelope
+		if err := json.Unmarshal(line, &env); err != nil {
+			if head.Method != "" || len(head.ID) == 0 {
+				continue
+			}
+			// Malformed reply: still complete a matching pending Call.
+			env = envelope{ID: head.ID, Error: &RPCError{Code: -32700, Message: "malformed reply"}}
 		}
 		switch {
 		case env.Method == "" && len(env.ID) > 0:
@@ -156,7 +205,7 @@ func (c *Conn) Serve(ctx context.Context, in io.Reader) error {
 				continue
 			}
 			go func(env envelope) {
-				res, err := h(ctx, env.Params)
+				res, err := safeCall(ctx, env.Method, h, env.Params)
 				c.reply(env.ID, res, err)
 			}(env)
 		case env.Method != "":

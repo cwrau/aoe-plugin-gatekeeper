@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -82,7 +83,7 @@ func TestSlowHandlerDoesNotBlockReplyDelivery(t *testing.T) {
 		return "ok", nil
 	})
 	go func() { _ = c.Serve(context.Background(), pr) }()
-	_, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":"h-1","method":"m"}` + "\n"))
+	go func() { _, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":"h-1","method":"m"}` + "\n")) }()
 	waitFor(t, func() bool { return strings.Contains(out.String(), `"method":"config.get"`) })
 	var req struct {
 		ID int `json:"id"`
@@ -91,7 +92,9 @@ func TestSlowHandlerDoesNotBlockReplyDelivery(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &req); err != nil || req.ID < 1_000_000 {
 		t.Fatalf("call id: %s", line)
 	}
-	_, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"result":{"value":[]}}` + "\n"))
+	go func() {
+		_, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"result":{"value":[]}}` + "\n"))
+	}()
 	select {
 	case raw := <-done:
 		if string(raw) != `{"value":[]}` {
@@ -120,7 +123,9 @@ func TestCallErrorReply(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.SplitN(out.String(), "\n", 2)[0]), &req); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"error":{"code":-1,"message":"nope"}}` + "\n"))
+	go func() {
+		_, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"error":{"code":-1,"message":"nope"}}` + "\n"))
+	}()
 	if err := <-errc; err == nil || !strings.Contains(err.Error(), "nope") {
 		t.Fatalf("%v", err)
 	}
@@ -171,4 +176,155 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("condition not met in time")
+}
+
+func (c *Conn) pendingLen() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.pending)
+}
+
+func TestUnmarshalableResultGetsInternalError(t *testing.T) {
+	out := &lockedBuf{}
+	c := NewConn(out)
+	c.Handle("m", func(context.Context, json.RawMessage) (any, error) { return make(chan int), nil })
+	_ = c.Serve(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":"h-3","method":"m"}`+"\n"))
+	waitFor(t, func() bool { return strings.Contains(out.String(), `"error"`) })
+	if !strings.Contains(out.String(), `"code":-32603`) || !strings.Contains(out.String(), `"id":"h-3"`) {
+		t.Fatalf("%s", out.String())
+	}
+}
+
+func TestPanickingHandlerGetsInternalErrorAndWorkerSurvives(t *testing.T) {
+	out := &lockedBuf{}
+	c := NewConn(out)
+	c.Handle("boom", func(context.Context, json.RawMessage) (any, error) { panic("SECRET-xyz") })
+	c.Handle("ok", func(context.Context, json.RawMessage) (any, error) { return "fine", nil })
+	in := `{"jsonrpc":"2.0","id":"h-1","method":"boom"}` + "\n"
+	_ = c.Serve(context.Background(), strings.NewReader(in))
+	waitFor(t, func() bool { return strings.Contains(out.String(), `"id":"h-1"`) })
+	_ = c.Serve(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":"h-2","method":"ok"}`+"\n"))
+	waitFor(t, func() bool { return strings.Contains(out.String(), `"id":"h-2"`) })
+	got := out.String()
+	if !strings.Contains(got, `"code":-32603`) || !strings.Contains(got, `"message":"internal error"`) ||
+		!strings.Contains(got, `"result":"fine"`) {
+		t.Fatalf("%s", got)
+	}
+	if strings.Contains(got, "SECRET") {
+		t.Fatalf("panic value leaked: %s", got)
+	}
+}
+
+func TestPendingCallFailsWhenServeReturns(t *testing.T) {
+	pr, pw := io.Pipe()
+	out := &lockedBuf{}
+	c := NewConn(out)
+	go func() { _ = c.Serve(context.Background(), pr) }()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := c.Call(context.Background(), "config.get", nil)
+		errc <- err
+	}()
+	waitFor(t, func() bool { return strings.Contains(out.String(), "config.get") })
+	_ = pw.Close()
+	select {
+	case err := <-errc:
+		if err == nil || !strings.Contains(err.Error(), "connection closed") {
+			t.Fatalf("%v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending Call not failed")
+	}
+}
+
+func TestHandlerContextCancelledAfterServeReturns(t *testing.T) {
+	c := NewConn(&lockedBuf{})
+	release := make(chan struct{})
+	got := make(chan error, 1)
+	c.Handle("m", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		<-release
+		got <- ctx.Err()
+		return nil, nil
+	})
+	_ = c.Serve(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"m"}`+"\n"))
+	close(release)
+	select {
+	case err := <-got:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ctx err = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not finish")
+	}
+}
+
+func TestMalformedReplyCompletesPendingCall(t *testing.T) {
+	pr, pw := io.Pipe()
+	out := &lockedBuf{}
+	c := NewConn(out)
+	go func() { _ = c.Serve(context.Background(), pr) }()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := c.Call(context.Background(), "config.get", nil)
+		errc <- err
+	}()
+	waitFor(t, func() bool { return strings.Contains(out.String(), "config.get") })
+	var req struct {
+		ID int `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(strings.SplitN(out.String(), "\n", 2)[0]), &req); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = pw.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(req.ID) + `,"error":"str"}` + "\n")) }()
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Fatal("want error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("malformed reply left Call waiting")
+	}
+	_ = pw.Close()
+}
+
+func TestDuplicateRepliesDoNotBlockReadLoop(t *testing.T) {
+	c := NewConn(&lockedBuf{})
+	c.pending[5] = make(chan envelope, 1) // no consumer: second reply must not block
+	got := make(chan string, 1)
+	c.OnNotify("n", func(p json.RawMessage) { got <- string(p) })
+	in := `{"jsonrpc":"2.0","id":5,"result":1}` + "\n" + `{"jsonrpc":"2.0","id":5,"result":2}` + "\n" +
+		`{"jsonrpc":"2.0","method":"n","params":{"a":1}}` + "\n"
+	done := make(chan struct{})
+	go func() { _ = c.Serve(context.Background(), strings.NewReader(in)); close(done) }()
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("notification not delivered after duplicate replies")
+	}
+	<-done
+}
+
+func TestWrappedRPCErrorKeepsCode(t *testing.T) {
+	out := &lockedBuf{}
+	c := NewConn(out)
+	c.Handle("m", func(context.Context, json.RawMessage) (any, error) {
+		return nil, fmt.Errorf("ctx: %w", &RPCError{Code: -32602, Message: "bad params"})
+	})
+	_ = c.Serve(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":"h-4","method":"m"}`+"\n"))
+	waitFor(t, func() bool { return strings.Contains(out.String(), `"error"`) })
+	if !strings.Contains(out.String(), `"code":-32602`) {
+		t.Fatalf("%s", out.String())
+	}
+}
+
+func TestTimedOutCallLeavesNoPending(t *testing.T) {
+	c := NewConn(&lockedBuf{})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := c.Call(ctx, "x", nil); err == nil {
+		t.Fatal("want timeout")
+	}
+	if n := c.pendingLen(); n != 0 {
+		t.Fatalf("pending = %d", n)
+	}
 }
