@@ -30,6 +30,12 @@ aoe plugin install /path/to/aoe-plugin-gatekeeper
 Grant the `runtime.worker` and `mcp.rewrite` capabilities when asked. The
 worker is built with `go build` (see `aoe-plugin.toml`).
 
+AoE refuses to install from a source tree that contains the reserved
+`.aoe-build` output directory, so install from a clean copy or a fresh clone,
+not from a checkout where the worker was already built. A running daemon does
+not pick up a newly installed plugin until it is restarted (`aoe serve
+--restart`).
+
 gatekeeper needs the upstream proxy enabled (`gatekeeper-mcp`); its policy for
 proxied tools lives under `mcp:` in gatekeeper's `config.yaml` (default tier 2).
 
@@ -93,7 +99,13 @@ request body size); above that the hook fails.
 
 ## Known limits
 
-- Multi-repo workspaces get only the project path's mounts in the path map.
+- The path map comes from the hook's `sandbox.mounts`, which AoE builds the same
+  way as the container mounts (needs an AoE with the `mcp.rewrite` hook,
+  `api_version` 16). A host path that contains gatekeeper's own state, socket,
+  config or audit directory is refused by gatekeeper and fails the whole hook;
+  the reason is in the worker log.
+- gatekeeper answers MCP requests as `text/event-stream`; a client must send
+  `Accept: application/json, text/event-stream`.
 - Gatekeeper sessions are not revoked when an AoE session is deleted (they
   expire, or are replaced on the next launch of the same session id).
 - OAuth-based MCP servers are out of scope.
