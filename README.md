@@ -102,4 +102,11 @@ request body size); above that the hook fails.
 
 ```sh
 go run -C magefiles mage.go -w .. check   # fmt, vet, lint, race tests, build
+GATEKEEPER_SRC=/path/to/gatekeeper-mcp go run -C magefiles mage.go -w .. e2eReal
 ```
+
+`e2eReal` builds the worker and a gatekeeper binary (from `GATEKEEPER_SRC`,
+default `../gatekeeper-mcp`) into a temp dir and runs `e2e/` (build tag
+`realgk`): it plays the AoE host against the real worker and a real gatekeeper
+on a scratch config, loopback ports and a stdio fixture upstream. It needs no
+network and never touches a running gatekeeper.

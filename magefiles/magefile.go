@@ -4,6 +4,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
@@ -30,7 +32,11 @@ func Test() error { return sh.RunV("go", "test", "./...") }
 func TestRace() error { return sh.RunV("go", "test", "-race", "./...") }
 
 // Vet runs go vet.
-func Vet() error { return sh.RunV("go", "vet", "./...") }
+func Vet() error { return sh.RunV("go", "vet", "-tags", e2eTag, "./...") }
+
+// e2eTag gates the end-to-end test against a real gatekeeper. Vet and Lint
+// include it, so those files are checked without running them.
+const e2eTag = "realgk"
 
 // Fmt fails and lists any file that isn't gofmt-clean. It never rewrites.
 func Fmt() error {
@@ -45,7 +51,43 @@ func Fmt() error {
 }
 
 // Lint runs golangci-lint against the main module.
-func Lint() error { return sh.RunV("go", "run", golangciLintPkg, "run", "./...") }
+func Lint() error {
+	return sh.RunV("go", "run", golangciLintPkg, "run", "--build-tags", e2eTag, "./...")
+}
+
+// E2EReal runs the realgk end-to-end test against a real gatekeeper-mcp: it
+// builds the worker and, from $GATEKEEPER_SRC (default ../gatekeeper-mcp), a
+// gatekeeper binary into a scratch dir, never into the source tree's bin/. The
+// test runs gatekeeper on a scratch config with no notification channel.
+func E2EReal() error {
+	mg.Deps(Build)
+	src := os.Getenv("GATEKEEPER_SRC")
+	if src == "" {
+		src = filepath.Join("..", "gatekeeper-mcp")
+	}
+	src, err := filepath.Abs(src)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(src, "cmd", "gatekeeper")); err != nil {
+		return fmt.Errorf("gatekeeper source not found at %s (set GATEKEEPER_SRC): %w", src, err)
+	}
+	scratch, err := os.MkdirTemp("", "gke2e-bin-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	gk := filepath.Join(scratch, "gatekeeper")
+	if err := sh.RunWithV(map[string]string{"GOWORK": "off"}, "go", "build", "-C", src, "-o", gk, "./cmd/gatekeeper"); err != nil {
+		return err
+	}
+	worker, err := filepath.Abs(workerBinary)
+	if err != nil {
+		return err
+	}
+	return sh.RunWithV(map[string]string{"GK_E2E_WORKER": worker, "GK_E2E_GATEKEEPER": gk},
+		"go", "test", "-tags", e2eTag, "-count=1", "-v", "./e2e/...")
+}
 
 // Check runs everything a change should be gated on, cheapest failure first.
 func Check() {
