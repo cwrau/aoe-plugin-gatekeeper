@@ -155,11 +155,6 @@ sessions_path: %s
 state_db: %s
 upstreams:
   path: /usr/bin:/bin
-remotes:
-  - host: example.invalid
-    path: none/none
-    role: upstream
-    forge: github
 %s`, mcpPort, apprPort, g.socket, apprPort, g.audit,
 		filepath.Join(dir, "state", "sessions.json"), filepath.Join(dir, "state", "gatekeeper.db"), policy)
 	cfgPath := filepath.Join(dir, "etc", "config.yaml")

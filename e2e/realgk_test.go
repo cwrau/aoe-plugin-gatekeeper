@@ -18,17 +18,26 @@ import (
 	"time"
 )
 
-// policy is the scratch gatekeeper's mcp: section for the fixture upstream.
-const policy = `mcp:
-  fixture:
-    default: 2
-    rules:
-      - tool: echo
-        tier: 0
-      - tool: env_probe
-        tier: 2
-      - tool: danger
-        tier: deny
+// policy is the scratch gatekeeper's policy v2 section for the fixture upstream.
+const policy = `version: 2
+default: deny
+mcp_default: 2
+rules:
+  - name: fixture echo
+    tier: 0
+    match:
+      tools:
+        'mcp:fixture/echo': {}
+  - name: fixture env probe
+    tier: 2
+    match:
+      tools:
+        'mcp:fixture/env_probe': {}
+  - name: fixture danger
+    tier: deny
+    match:
+      tools:
+        'mcp:fixture/danger': {}
 `
 
 type addEntry struct {
