@@ -101,7 +101,7 @@ request body size); above that the hook fails.
 
 - The path map comes from the hook's `sandbox.mounts`, which AoE builds the same
   way as the container mounts (needs an AoE with the `mcp.rewrite` hook,
-  `api_version` 16). A host path that contains gatekeeper's own state, socket,
+  `api_version` 17). A host path that contains gatekeeper's own state, socket,
   config or audit directory is refused by gatekeeper and fails the whole hook;
   the reason is in the worker log.
 - gatekeeper answers MCP requests as `text/event-stream`; a client must send
