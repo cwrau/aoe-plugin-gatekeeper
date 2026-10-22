@@ -1,10 +1,11 @@
 id = "io.cwrau.gatekeeper"
 name = "Gatekeeper"
 version = "0.1.0"
-api_version = 18
+api_version = 21
 # api_version is the effective gate: AoE rejects manifests newer than the host
 # supports. aoe_version is enforced at install and update too, but its lower
-# bound is looser than what api_version 18 already requires.
+# bound is looser than what api_version 21 already requires (mcp.serve needs
+# 21, mcp.rewrite 20).
 aoe_version = ">=1.11.0, <2.0.0"
 description = "Routes a sandboxed session's MCP servers through gatekeeper-mcp so credentials stay on the host and tool calls follow its approval policy."
 
@@ -14,7 +15,12 @@ description = "Routes a sandboxed session's MCP servers through gatekeeper-mcp s
 #                  env and header values. They go only to gatekeeper's admin
 #                  unix socket; they are never logged and never returned to
 #                  the host.
-capabilities = ["runtime.worker", "mcp.rewrite"]
+# mcp.serve      - the hook replaces each proxied server with an entry AoE
+#                  serves through this worker; AoE forwards the agent's
+#                  mcp.tools.* calls here and the worker replays them against
+#                  gatekeeper with the session's gatekeeper token. The worker
+#                  never sees AoE's credentials.
+capabilities = ["runtime.worker", "mcp.rewrite", "mcp.serve"]
 
 [runtime]
 kind = "command"
@@ -34,11 +40,11 @@ timeout_ms = 10000
 order = 1000
 
 [[settings]]
-key = "gateway_url"
-label = "Gateway URL"
-description = "How the sandbox reaches gatekeeper. For podman/docker on the same host: http://host.containers.internal:8787"
+key = "mcp_url"
+label = "Gatekeeper MCP URL"
+description = "How this plugin, on the host, reaches gatekeeper's MCP listener. The sandbox never talks to gatekeeper: it talks to the AoE daemon, which forwards to this plugin."
 type = "string"
-default = "http://host.containers.internal:8787"
+default = "http://127.0.0.1:8787"
 
 [[settings]]
 key = "admin_socket"

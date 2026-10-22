@@ -430,3 +430,22 @@ func TestNonReplyLinesLeavePendingCallPending(t *testing.T) {
 	}
 	_ = pw.Close()
 }
+
+func TestHandlerSeesHostRequestID(t *testing.T) {
+	out := &lockedBuf{}
+	c := NewConn(out)
+	got := make(chan string, 1)
+	c.Handle("m", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		got <- RequestID(ctx)
+		return nil, nil
+	})
+	_ = c.Serve(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":"h-12","method":"m"}`+"\n"))
+	select {
+	case id := <-got:
+		if id != "h-12" {
+			t.Fatalf("request id = %q, want h-12", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not run")
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/jsonrpc"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/testkv"
 )
 
 const e2eSecret = "s3cr3t-value-xyz"
@@ -109,7 +111,7 @@ func (s *syncBuffer) String() string {
 // answered from valueSets[i] while request i is in flight. It returns the
 // reply line per request, the total config.get count and everything the
 // worker logged at Debug level.
-func runWorkerSeq(t *testing.T, valueSets []map[string]string, requests []string) ([]string, int, string) {
+func runWorkerSeq(t *testing.T, kv *testkv.KV, valueSets []map[string]string, requests []string) ([]string, int, string) {
 	t.Helper()
 	workerOutR, workerOutW := io.Pipe() // worker stdout -> host
 	hostOutR, hostOutW := io.Pipe()     // host -> worker stdin
@@ -117,7 +119,7 @@ func runWorkerSeq(t *testing.T, valueSets []map[string]string, requests []string
 	var logs syncBuffer
 	conn := jsonrpc.NewConn(workerOutW)
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	conn.Handle("mcp.rewrite", newService(conn, func(string) string { return "" }, logger).Rewrite)
+	wire(conn, func(string) string { return "" }, logger)
 	done := make(chan error, 1)
 	go func() { done <- conn.Serve(context.Background(), hostOutR) }()
 
@@ -133,11 +135,17 @@ func runWorkerSeq(t *testing.T, valueSets []map[string]string, requests []string
 				ID     json.RawMessage `json:"id"`
 				Method string          `json:"method"`
 				Params struct {
-					Key string `json:"key"`
+					Key      string          `json:"key"`
+					Value    json.RawMessage `json:"value"`
+					Expected json.RawMessage `json:"expected"`
 				} `json:"params"`
 			}
 			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
 				t.Errorf("non-JSON line on worker stdout (%d bytes)", len(sc.Bytes()))
+				continue
+			}
+			if res, ok := kv.Answer(m.Method, m.Params.Key, m.Params.Value, m.Params.Expected); ok {
+				_, _ = io.WriteString(hostOutW, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":`+res+`}`+"\n")
 				continue
 			}
 			if m.Method != "config.get" {
@@ -187,7 +195,7 @@ func runWorkerSeq(t *testing.T, valueSets []map[string]string, requests []string
 // the worker log.
 func runWorker(t *testing.T, values map[string]string, request string) (string, int, string) {
 	t.Helper()
-	lines, gets, logs := runWorkerSeq(t, []map[string]string{values}, []string{request})
+	lines, gets, logs := runWorkerSeq(t, testkv.New(), []map[string]string{values}, []string{request})
 	return lines[0], gets, logs
 }
 
@@ -213,8 +221,8 @@ func TestEndToEndRewrite(t *testing.T) {
 		t.Errorf("worker logged nothing about the call (%d bytes)", len(logs))
 	}
 	secretFree(t, "worker log", logs)
-	if gets != 5 {
-		t.Errorf("config.get calls: %d, want 5", gets)
+	if gets != 4 {
+		t.Errorf("config.get calls: %d, want 4", gets)
 	}
 
 	var reply struct {
@@ -222,9 +230,10 @@ func TestEndToEndRewrite(t *testing.T) {
 		Result *struct {
 			Drop []string `json:"drop"`
 			Add  []struct {
-				Name    string            `json:"name"`
-				URL     string            `json:"url"`
-				Headers map[string]string `json:"headers"`
+				Name  string `json:"name"`
+				Serve *struct {
+					Prefix *bool `json:"prefix"`
+				} `json:"serve"`
 			} `json:"add"`
 		} `json:"result"`
 		Error json.RawMessage `json:"error"`
@@ -235,17 +244,14 @@ func TestEndToEndRewrite(t *testing.T) {
 	if reply.ID != "h-1" || reply.Result == nil || reply.Error != nil {
 		t.Fatalf("bad reply (%d bytes)", len(line))
 	}
-	urls := map[string]string{}
+	served := map[string]bool{}
 	for _, a := range reply.Result.Add {
-		urls[a.Name] = a.URL
-		if a.Headers["Authorization"] != "Bearer tok-new" {
-			t.Errorf("%s: headers %v", a.Name, a.Headers)
-		}
+		served[a.Name] = a.Serve != nil && a.Serve.Prefix != nil && !*a.Serve.Prefix
 	}
-	if len(urls) != 2 || urls["ha"] != "http://host.containers.internal:8787/mcp/ha" || urls["gatekeeper"] != "http://host.containers.internal:8787/mcp" {
-		t.Fatalf("add: %v", urls)
+	if len(served) != 2 || !served["ha"] || !served["gatekeeper"] {
+		t.Fatalf("add: %v", served)
 	}
-	if len(reply.Result.Drop) != 1 || reply.Result.Drop[0] != "ha" {
+	if strings.Join(reply.Result.Drop, ",") != "ha" {
 		t.Fatalf("drop: %v", reply.Result.Drop)
 	}
 	if strings.Contains(line, e2eSecret) {
@@ -324,9 +330,9 @@ func TestEndToEndSettingsAreReReadPerCall(t *testing.T) {
 	sockJSON, _ := json.Marshal(sock)
 	first := map[string]string{"admin_socket": string(sockJSON), "rules": `[{"match":"fs","mode":"passthrough"}]`}
 	second := map[string]string{"admin_socket": string(sockJSON), "rules": `[{"match":"ha","mode":"drop"}]`}
-	lines, gets, logs := runWorkerSeq(t, []map[string]string{first, second}, []string{e2eRequest, strings.Replace(e2eRequest, `"h-1"`, `"h-2"`, 1)})
-	if gets != 10 {
-		t.Errorf("config.get calls: %d, want 10 (5 per call, nothing cached)", gets)
+	lines, gets, logs := runWorkerSeq(t, testkv.New(), []map[string]string{first, second}, []string{e2eRequest, strings.Replace(e2eRequest, `"h-1"`, `"h-2"`, 1)})
+	if gets != 8 {
+		t.Errorf("config.get calls: %d, want 8 (4 per call, nothing cached)", gets)
 	}
 	secretFree(t, "worker log", logs)
 
@@ -354,5 +360,61 @@ func TestEndToEndSettingsAreReReadPerCall(t *testing.T) {
 	}
 	if got := strings.Join(names(lines[1]), ","); got != "fs,gatekeeper" {
 		t.Errorf("second reply adds %s, want it to follow the new rules", got)
+	}
+}
+
+// startFakeMCP stands in for gatekeeper's MCP listener and records the bearer
+// token and path of each request.
+func startFakeMCP(t *testing.T) (url string, seen func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var body struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(b, &body)
+		mu.Lock()
+		got = append(got, r.Header.Get("Authorization")+" "+r.URL.Path+" "+body.Method)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":"+string(body.ID)+",\"result\":{\"tools\":[{\"name\":\"ha_get_state\"}]}}\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), got...)
+	}
+}
+
+const e2eToolsList = `{"jsonrpc":"2.0","id":"h-2","method":"mcp.tools.list","params":{"server":"ha","session_id":"sess-1"}}`
+
+func TestEndToEndToolsListSurvivesWorkerRestart(t *testing.T) {
+	_, sock := startFakeAdmin(t)
+	sockJSON, _ := json.Marshal(sock)
+	mcpURL, seen := startFakeMCP(t)
+	urlJSON, _ := json.Marshal(mcpURL)
+	values := map[string]string{"admin_socket": string(sockJSON), "mcp_url": string(urlJSON)}
+	kv := testkv.New()
+
+	// First worker: the launch hook registers the session and stores its token.
+	runWorkerSeq(t, kv, []map[string]string{values}, []string{e2eRequest})
+	if !strings.Contains(kv.Dump(), "tok-new") {
+		t.Fatalf("token not persisted: %d bytes of storage", len(kv.Dump()))
+	}
+
+	// A second worker over the same storage, as after a daemon restart, still
+	// proxies for the running session.
+	lines, _, logs := runWorkerSeq(t, kv, []map[string]string{values}, []string{e2eToolsList})
+	secretFree(t, "worker log", logs)
+	if !strings.Contains(lines[0], `"result":{"tools":[{"name":"ha_get_state"}]}`) {
+		t.Fatalf("reply (%d bytes): %s", len(lines[0]), lines[0])
+	}
+	got := seen()
+	if len(got) != 1 || got[0] != "Bearer tok-new /mcp/ha tools/list" {
+		t.Fatalf("gatekeeper saw %q", got)
 	}
 }

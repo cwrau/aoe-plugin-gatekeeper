@@ -54,17 +54,23 @@ type Gatekeeper interface {
 	Revoke(ctx context.Context, id string) error
 }
 
+// TokenStore remembers the gatekeeper token of each AoE session for the tool
+// proxy, which runs long after this hook has returned.
+type TokenStore interface {
+	Put(ctx context.Context, sessionID, token string, expires time.Time) error
+}
+
 // Settings are the per-call plugin settings.
 type Settings struct {
-	GatewayURL string
-	Profile    string
-	Expiry     time.Duration
-	Rules      []rules.Rule
+	Profile string
+	Expiry  time.Duration
+	Rules   []rules.Rule
 }
 
 // Service implements the mcp.rewrite hook.
 type Service struct {
 	setup     func(context.Context) (Settings, Gatekeeper, error)
+	tokens    TokenStore
 	logger    *slog.Logger
 	budget    time.Duration // settings, List, Register, SetUpstreams
 	total     time.Duration // whole Rewrite including success-path revokes
@@ -76,8 +82,8 @@ type Service struct {
 }
 
 // New builds a Service around a fixed Gatekeeper.
-func New(gk Gatekeeper, settings func(context.Context) (Settings, error), logger *slog.Logger) *Service {
-	return NewWithSetup(func(ctx context.Context) (Settings, Gatekeeper, error) {
+func New(gk Gatekeeper, tokens TokenStore, settings func(context.Context) (Settings, error), logger *slog.Logger) *Service {
+	return NewWithSetup(tokens, func(ctx context.Context) (Settings, Gatekeeper, error) {
 		cfg, err := settings(ctx)
 		return cfg, gk, err
 	}, logger)
@@ -85,8 +91,8 @@ func New(gk Gatekeeper, settings func(context.Context) (Settings, error), logger
 
 // NewWithSetup builds a Service whose settings and Gatekeeper come from one
 // per-call setup function, so settings are loaded exactly once per Rewrite.
-func NewWithSetup(setup func(context.Context) (Settings, Gatekeeper, error), logger *slog.Logger) *Service {
-	return &Service{setup: setup, logger: logger, budget: rewriteBudget, total: totalBudget, cleanup: cleanupTimeout, minRevoke: minRevokeBudget, locks: map[string]*sync.Mutex{}}
+func NewWithSetup(tokens TokenStore, setup func(context.Context) (Settings, Gatekeeper, error), logger *slog.Logger) *Service {
+	return &Service{setup: setup, tokens: tokens, logger: logger, budget: rewriteBudget, total: totalBudget, cleanup: cleanupTimeout, minRevoke: minRevokeBudget, locks: map[string]*sync.Mutex{}}
 }
 
 func (s *Service) lockFor(id string) *sync.Mutex {
@@ -181,16 +187,27 @@ func (s *Service) rewrite(ctx context.Context, start time.Time, params json.RawM
 	// From here on a session exists; each cleanup phase gets a fresh context
 	// so it completes even if ctx is cancelled or SetUpstreams ate the time.
 	if err := gk.SetUpstreams(ctx, id, plan.Upstreams); err != nil {
-		ctx2, cancel := s.cleanupCtx(ctx)
-		defer cancel()
-		if rerr := gk.Revoke(ctx2, id); rerr != nil {
-			s.logger.Warn("revoke unused gatekeeper session", "session", id, "error", rerr)
-		}
+		s.revokeUnused(ctx, gk, id)
 		return nil, fmt.Errorf("register upstreams: %w", err)
+	}
+	// The token goes into the store before the old session is revoked. A
+	// session nobody can proxy for is useless, so a store failure fails the hook.
+	if err := s.tokens.Put(ctx, req.SessionID, token, time.Now().Add(cfg.Expiry)); err != nil {
+		s.revokeUnused(ctx, gk, id)
+		return nil, fmt.Errorf("store gatekeeper token: %w", err)
 	}
 	s.revokeOld(ctx, gk, old, start.Add(s.total))
 	s.logger.Info("mcp.rewrite", "aoe_session", req.SessionID, "proxied", plan.Proxied, "dropped", plan.Dropped)
-	return plan.Response(cfg.GatewayURL, token), nil
+	return plan.Response(), nil
+}
+
+// revokeUnused revokes a session registered by a Rewrite that then failed.
+func (s *Service) revokeUnused(ctx context.Context, gk Gatekeeper, id string) {
+	ctx, cancel := s.cleanupCtx(ctx)
+	defer cancel()
+	if err := gk.Revoke(ctx, id); err != nil {
+		s.logger.Warn("revoke unused gatekeeper session", "session", id, "error", err)
+	}
 }
 
 // revokeOld revokes the previous sessions on the success path. It outlives

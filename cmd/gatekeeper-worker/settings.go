@@ -17,7 +17,9 @@ import (
 )
 
 const (
-	defaultGateway = "http://host.containers.internal:8787"
+	// defaultMCPURL is where gatekeeper's MCP listener answers on the host: the
+	// socket-proxy port from its README, which also reaches a loopback listener.
+	defaultMCPURL  = "http://127.0.0.1:8787"
 	maxExpiryHours = 720
 	// maxSocketPath is the conservative unix socket sun_path limit (104 on
 	// BSD/macOS, 108 on Linux, both including the trailing NUL).
@@ -29,7 +31,7 @@ const (
 var settingsTimeout = 4 * time.Second
 
 // settingKeys are all keys loadSettings reads, fetched concurrently.
-var settingKeys = []string{"gateway_url", "profile", "session_expiry_hours", "rules", "admin_socket"}
+var settingKeys = []string{"profile", "session_expiry_hours", "rules", "admin_socket"}
 
 type callFunc func(ctx context.Context, method string, params any) (json.RawMessage, error)
 
@@ -90,9 +92,35 @@ func stringValue(vals map[string]json.RawMessage, key, def string) (string, erro
 	return s, nil
 }
 
+// loadMCPURL reads gatekeeper's MCP listener as the host reaches it. The proxy
+// calls it per request, so a changed setting applies at once. Errors name the
+// key, never the value (a URL may hold userinfo).
+func loadMCPURL(ctx context.Context, call callFunc) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, settingsTimeout)
+	defer cancel()
+	v, err := getValue(ctx, call, "mcp_url")
+	if err != nil {
+		return "", err
+	}
+	got, err := stringValue(map[string]json.RawMessage{"mcp_url": v}, "mcp_url", defaultMCPURL)
+	if err != nil {
+		return "", err
+	}
+	u, perr := url.Parse(got)
+	switch {
+	case perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
+		return "", errors.New("setting mcp_url must be an http(s) URL with a host")
+	case u.User != nil:
+		return "", errors.New("setting mcp_url must not contain credentials")
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "":
+		return "", errors.New("setting mcp_url must not contain a query or fragment")
+	}
+	return got, nil
+}
+
 // loadSettings reads the plugin settings once, under a single deadline, and
 // returns them with the resolved admin socket path. Errors reach the host
-// verbatim, so they name keys, never values (a gateway URL may hold userinfo).
+// verbatim, so they name keys, never values (a URL may hold userinfo).
 func loadSettings(ctx context.Context, call callFunc, getenv func(string) string) (service.Settings, string, error) {
 	var s service.Settings
 	ctx, cancel := context.WithTimeout(ctx, settingsTimeout)
@@ -100,19 +128,6 @@ func loadSettings(ctx context.Context, call callFunc, getenv func(string) string
 	vals, err := fetchAll(ctx, call)
 	if err != nil {
 		return s, "", err
-	}
-
-	if s.GatewayURL, err = stringValue(vals, "gateway_url", defaultGateway); err != nil {
-		return s, "", err
-	}
-	u, perr := url.Parse(s.GatewayURL)
-	switch {
-	case perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
-		return s, "", errors.New("setting gateway_url must be an http(s) URL with a host")
-	case u.User != nil:
-		return s, "", errors.New("setting gateway_url must not contain credentials")
-	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "":
-		return s, "", errors.New("setting gateway_url must not contain a query or fragment")
 	}
 
 	if s.Profile, err = stringValue(vals, "profile", ""); err != nil {

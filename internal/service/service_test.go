@@ -79,9 +79,38 @@ func (f *fakeGK) Revoke(_ context.Context, id string) error {
 	return f.failRevoke
 }
 
+// fakeTokens records the token store calls in the same order as the gatekeeper
+// fake's, via a shared log when one is set.
+type fakeTokens struct {
+	mu      sync.Mutex
+	tokens  map[string]string
+	expires map[string]time.Time
+	failPut error
+	log     func(string)
+}
+
+func newTokens() *fakeTokens {
+	return &fakeTokens{tokens: map[string]string{}, expires: map[string]time.Time{}}
+}
+
+func (f *fakeTokens) Put(_ context.Context, sessionID, token string, expires time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.log != nil {
+		f.log("put:" + sessionID)
+	}
+	if f.failPut != nil {
+		return f.failPut
+	}
+	f.tokens[sessionID], f.expires[sessionID] = token, expires
+	return nil
+}
+
+func tokensOf(s *Service) *fakeTokens { return s.tokens.(*fakeTokens) }
+
 func svc(gk Gatekeeper, rs []rules.Rule) *Service {
-	return New(gk, func(context.Context) (Settings, error) {
-		return Settings{GatewayURL: "http://gw:8787", Profile: "dev", Expiry: 720 * time.Hour, Rules: rs}, nil
+	return New(gk, newTokens(), func(context.Context) (Settings, error) {
+		return Settings{Profile: "dev", Expiry: 720 * time.Hour, Rules: rs}, nil
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
@@ -112,11 +141,15 @@ func decodeReq(t *testing.T) rewrite.Request {
 func TestRewriteRegistersSetsThenRevokesOld(t *testing.T) {
 	gk := newFake()
 	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}, {ID: "other", Label: "aoe:s2"}}
-	res, err := svc(gk, nil).Rewrite(context.Background(), req("s1"))
+	s := svc(gk, nil)
+	tokensOf(s).log = func(c string) { gk.rec(c) }
+	res, err := s.Rewrite(context.Background(), req("s1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"list", "register:aoe:s1", "set:new1", "revoke:old1"}
+	// The token is stored before the old session is revoked, so a crash in
+	// between never leaves a live session whose token nobody can find.
+	want := []string{"list", "register:aoe:s1", "set:new1", "put:s1", "revoke:old1"}
 	if strings.Join(gk.calls, ",") != strings.Join(want, ",") {
 		t.Fatalf("calls %v", gk.calls)
 	}
@@ -130,8 +163,32 @@ func TestRewriteRegistersSetsThenRevokesOld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), "SECRET") || !strings.Contains(string(b), "Bearer tok-new1") {
+	// The reply names what AoE should serve through this plugin and carries
+	// neither a secret nor the gatekeeper token.
+	want2 := `{"drop":["ha"],"add":[{"name":"ha","serve":{"prefix":false}},{"name":"gatekeeper","serve":{"prefix":false}}]}`
+	if string(b) != want2 {
 		t.Fatalf("response %s", b)
+	}
+	ts := tokensOf(s)
+	if ts.tokens["s1"] != "tok-new1" {
+		t.Fatalf("stored tokens: %v", ts.tokens)
+	}
+	if d := time.Until(ts.expires["s1"]); d < 719*time.Hour || d > 720*time.Hour {
+		t.Fatalf("stored expiry in %v, want the 720h session expiry", d)
+	}
+}
+
+func TestTokenStoreFailureRevokesNewAndKeepsOld(t *testing.T) {
+	gk := newFake()
+	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
+	s := svc(gk, nil)
+	tokensOf(s).failPut = errors.New("store down")
+	if _, err := s.Rewrite(context.Background(), req("s1")); err == nil {
+		t.Fatal("a session nobody can proxy for must fail the hook")
+	}
+	calls := strings.Join(gk.calls, ",")
+	if strings.Contains(calls, "revoke:old1") || !strings.Contains(calls, "revoke:new1") {
+		t.Fatalf("calls %v", gk.calls)
 	}
 }
 
@@ -276,13 +333,11 @@ func TestConcurrentRewritesOfOneSessionAreSerialized(t *testing.T) {
 	s := svc(gk, nil)
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if _, err := s.Rewrite(context.Background(), req("s1")); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	gk.mu.Lock()
@@ -294,7 +349,7 @@ func TestConcurrentRewritesOfOneSessionAreSerialized(t *testing.T) {
 
 func TestSettingsErrorFailsTheHook(t *testing.T) {
 	gk := newFake()
-	s := New(gk, func(context.Context) (Settings, error) { return Settings{}, errors.New("no settings") },
+	s := New(gk, newTokens(), func(context.Context) (Settings, error) { return Settings{}, errors.New("no settings") },
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, err := s.Rewrite(context.Background(), req("s1")); err == nil || len(gk.calls) != 0 {
 		t.Fatalf("%v %v", err, gk.calls)
@@ -306,8 +361,8 @@ func TestCancelledContextStillCleansUp(t *testing.T) {
 	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
 	gk.active["old1"] = true
 	ctx, cancel := context.WithCancel(context.Background())
-	s := New(&cancelOnSet{fakeGK: gk, cancel: cancel}, func(context.Context) (Settings, error) {
-		return Settings{GatewayURL: "http://gw:8787", Profile: "dev", Expiry: time.Hour}, nil
+	s := New(&cancelOnSet{fakeGK: gk, cancel: cancel}, newTokens(), func(context.Context) (Settings, error) {
+		return Settings{Profile: "dev", Expiry: time.Hour}, nil
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, err := s.Rewrite(ctx, req("s1")); err != nil {
 		t.Fatal(err)
@@ -340,8 +395,8 @@ func (c *cancelOnSet) Revoke(ctx context.Context, id string) error {
 func TestInvalidExpiryRejectedBeforeAnyGatekeeperCall(t *testing.T) {
 	for _, exp := range []time.Duration{0, -time.Hour, 721 * time.Hour} {
 		gk := newFake()
-		s := New(gk, func(context.Context) (Settings, error) {
-			return Settings{GatewayURL: "http://gw:8787", Profile: "dev", Expiry: exp}, nil
+		s := New(gk, newTokens(), func(context.Context) (Settings, error) {
+			return Settings{Profile: "dev", Expiry: exp}, nil
 		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		_, err := s.Rewrite(context.Background(), req("s1"))
 		if err == nil || strings.Contains(err.Error(), exp.String()) {
@@ -370,8 +425,8 @@ func TestSetUpstreamsFailureWithCancelledContextStillRevokesNew(t *testing.T) {
 	gk := newFake()
 	gk.failSet = errors.New("rejected")
 	ctx, cancel := context.WithCancel(context.Background())
-	s := New(&cancelOnSet{fakeGK: gk, cancel: cancel}, func(context.Context) (Settings, error) {
-		return Settings{GatewayURL: "http://gw:8787", Profile: "dev", Expiry: time.Hour}, nil
+	s := New(&cancelOnSet{fakeGK: gk, cancel: cancel}, newTokens(), func(context.Context) (Settings, error) {
+		return Settings{Profile: "dev", Expiry: time.Hour}, nil
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, err := s.Rewrite(ctx, req("s1")); err == nil {
 		t.Fatal("want error")
@@ -384,9 +439,9 @@ func TestSetUpstreamsFailureWithCancelledContextStillRevokesNew(t *testing.T) {
 func TestNewWithSetupRunsOncePerRewrite(t *testing.T) {
 	gk := newFake()
 	var calls int
-	s := NewWithSetup(func(context.Context) (Settings, Gatekeeper, error) {
+	s := NewWithSetup(newTokens(), func(context.Context) (Settings, Gatekeeper, error) {
 		calls++
-		return Settings{GatewayURL: "http://gw:8787", Expiry: time.Hour}, gk, nil
+		return Settings{Expiry: time.Hour}, gk, nil
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, err := s.Rewrite(context.Background(), req("s1")); err != nil {
 		t.Fatal(err)
@@ -405,8 +460,8 @@ func (b *blockRegister) Register(ctx context.Context, _, _ string, _ []pathmap.P
 }
 
 func budgetSvc(gk Gatekeeper) *Service {
-	s := New(gk, func(context.Context) (Settings, error) {
-		return Settings{GatewayURL: "http://gw:8787", Expiry: time.Hour}, nil
+	s := New(gk, newTokens(), func(context.Context) (Settings, error) {
+		return Settings{Expiry: time.Hour}, nil
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s.budget = 50 * time.Millisecond
 	return s
@@ -560,8 +615,8 @@ func TestRevokeFailuresAreLoggedWithCause(t *testing.T) {
 	logs.Reset()
 	gk2 := newFake()
 	gk2.failSet, gk2.failRevoke = errors.New("set boom"), errors.New("revoke2 boom")
-	s.setup = New(gk2, func(context.Context) (Settings, error) {
-		return Settings{GatewayURL: "http://gw:8787", Expiry: time.Hour}, nil
+	s.setup = New(gk2, newTokens(), func(context.Context) (Settings, error) {
+		return Settings{Expiry: time.Hour}, nil
 	}, s.logger).setup
 	_, _ = s.Rewrite(context.Background(), req("s1"))
 	if !strings.Contains(logs.String(), "revoke2 boom") {

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 )
 
@@ -86,7 +87,7 @@ func (c *Conn) write(msg map[string]any) error {
 }
 
 func (c *Conn) writeLine(data []byte) error {
-	data = append(data[:len(data):len(data)], '\n')
+	data = append(slices.Clip(data), '\n')
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	_, err := c.out.Write(data)
@@ -129,8 +130,21 @@ func (c *Conn) dispatch(ctx context.Context, env envelope, h Handler) {
 			c.replyInternal(env.ID)
 		}
 	}()
-	res, err := h(ctx, env.Params)
+	res, err := h(context.WithValue(ctx, requestIDKey{}, env.ID), env.Params)
 	c.reply(env.ID, res, err)
+}
+
+type requestIDKey struct{}
+
+// RequestID returns the host-allocated id (such as "h-7") of the request a
+// handler is serving, or "" outside a handler. mcp.cancel names a request by it.
+func RequestID(ctx context.Context) string {
+	raw, _ := ctx.Value(requestIDKey{}).(json.RawMessage)
+	var id string
+	if json.Unmarshal(raw, &id) != nil {
+		return ""
+	}
+	return id
 }
 
 func (c *Conn) replyInternal(id json.RawMessage) {

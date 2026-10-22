@@ -2,6 +2,7 @@ package rewrite
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,22 +28,91 @@ func TestMakePlanModes(t *testing.T) {
 	if len(p.Upstreams) != 1 || p.Upstreams["home-assistant"].Env["TOKEN"] != "s3cret" {
 		t.Fatalf("upstreams: %+v", p.Upstreams)
 	}
-	resp := p.Response("http://gw:8787/", "tok")
+	resp := p.Response()
 	if strings.Join(resp.Drop, ",") != "home-assistant,noisy" {
 		t.Fatalf("drop: %v", resp.Drop)
 	}
 	if len(resp.Add) != 2 {
 		t.Fatalf("add: %+v", resp.Add)
 	}
-	if resp.Add[0].Name != "home-assistant" || resp.Add[0].URL != "http://gw:8787/mcp/home-assistant" || resp.Add[0].Type != "http" {
-		t.Fatalf("add[0]: %+v", resp.Add[0])
+	// Served entries keep the bare name (no prefix), so each replaces the
+	// original of that name, and carry nothing else: aoe fills in the daemon URL
+	// and credential after the last hook.
+	for i, name := range []string{"home-assistant", CoreName} {
+		a := resp.Add[i]
+		if a.Name != name || a.Serve == nil || a.Serve.Prefix == nil || *a.Serve.Prefix {
+			t.Fatalf("add[%d]: %+v", i, a)
+		}
+		if a.Type != "" || a.URL != "" || a.Command != "" || len(a.Args) != 0 || len(a.Env) != 0 || len(a.Headers) != 0 {
+			t.Fatalf("add[%d] carries more than name and serve: %+v", i, a)
+		}
 	}
-	if resp.Add[1].Name != CoreName || resp.Add[1].URL != "http://gw:8787/mcp" {
-		t.Fatalf("core: %+v", resp.Add[1])
+}
+
+func TestResponseJSONShape(t *testing.T) {
+	p, err := MakePlan(Request{Servers: []Server{srv("ha", "stdio")}}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, a := range resp.Add {
-		if a.Headers["Authorization"] != "Bearer tok" {
-			t.Fatalf("auth: %+v", a)
+	b, _ := json.Marshal(p.Response())
+	want := `{"drop":["ha"],"add":[{"name":"ha","serve":{"prefix":false}},{"name":"gatekeeper","serve":{"prefix":false}}]}`
+	if string(b) != want {
+		t.Fatalf("got  %s\nwant %s", b, want)
+	}
+}
+
+func TestServedEntryCarryingADefinitionFailsClosed(t *testing.T) {
+	// AoE sends plugin-served entries as bare markers. One that also carries a
+	// definition is not a marker, and skipping it would bypass the rules.
+	for name, s := range map[string]Server{
+		"command": {Name: "other", Serve: &Serve{}, Command: "uvx"},
+		"url":     {Name: "other", Serve: &Serve{}, URL: "https://h/?k=SECRET"},
+		"env":     {Name: "other", Serve: &Serve{}, Env: map[string]string{"K": "SECRET"}},
+		"headers": {Name: "other", Serve: &Serve{}, Headers: map[string]string{"A": "SECRET"}},
+		"type":    {Name: "other", Serve: &Serve{}, Type: "http"},
+		"args":    {Name: "other", Serve: &Serve{}, Args: []string{"x"}},
+	} {
+		_, err := MakePlan(Request{Servers: []Server{s}}, nil)
+		if err == nil || !strings.Contains(err.Error(), "other") || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%s: err %v", name, err)
+		}
+	}
+}
+
+func TestDropRuleAppliesToServedMarkers(t *testing.T) {
+	rs := []rules.Rule{{Match: "other", Mode: rules.Drop}}
+	p, err := MakePlan(Request{Servers: []Server{{Name: "other", Serve: &Serve{}}}}, rs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.Response().Drop, "other") {
+		t.Fatalf("drop rule ignored for a served marker: %v", p.Response().Drop)
+	}
+}
+
+func TestServedMarkerIsDroppedUnlessPassedThrough(t *testing.T) {
+	// An earlier hook may have added a plugin-served marker entry (no url, no
+	// credential). gatekeeper cannot proxy it, so keeping it would let its calls
+	// skip gatekeeper's policy: it is dropped unless a rule opts it through.
+	req := Request{Servers: []Server{{Name: "other", Serve: &Serve{}}, srv("ha", "stdio")}}
+	for name, c := range map[string]struct {
+		rs       []rules.Rule
+		wantDrop bool
+	}{
+		"no rule":     {nil, true},
+		"proxy rule":  {[]rules.Rule{{Match: "other", Mode: rules.Proxy}}, true},
+		"drop rule":   {[]rules.Rule{{Match: "other", Mode: rules.Drop}}, true},
+		"passthrough": {[]rules.Rule{{Match: "other", Mode: rules.Passthrough}}, false},
+	} {
+		p, err := MakePlan(req, c.rs)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, ok := p.Upstreams["other"]; ok || len(p.Upstreams) != 1 {
+			t.Fatalf("%s: upstreams: %+v", name, p.Upstreams)
+		}
+		if got := slices.Contains(p.Response().Drop, "other"); got != c.wantDrop {
+			t.Errorf("%s: dropped=%v, want %v", name, got, c.wantDrop)
 		}
 	}
 }
@@ -53,7 +123,7 @@ func TestResponseNeverCarriesOriginalSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := json.Marshal(p.Response("http://gw", "tok"))
+	b, _ := json.Marshal(p.Response())
 	if strings.Contains(string(b), "SECRET") {
 		t.Fatalf("secret leaked into response: %s", b)
 	}
@@ -64,7 +134,9 @@ func TestEmptyServerListStillAddsCoreEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := p.Response("http://gw", "t")
+	r := p.Response()
+	// Nothing to drop: the core entry replaces nothing, and an absent name is
+	// never listed in drop.
 	if len(r.Drop) != 0 || len(r.Add) != 1 || r.Add[0].Name != CoreName {
 		t.Fatalf("%+v", r)
 	}
@@ -106,8 +178,8 @@ func TestUserServerNamedGatekeeperIsReplacedByCoreEntry(t *testing.T) {
 	if _, ok := p.Upstreams["gatekeeper"]; ok {
 		t.Fatal("must not register a user server named gatekeeper")
 	}
-	r := p.Response("http://gw", "t")
-	if len(r.Drop) != 1 || r.Drop[0] != "gatekeeper" || len(r.Add) != 1 || r.Add[0].URL != "http://gw/mcp" {
+	r := p.Response()
+	if len(r.Drop) != 1 || r.Drop[0] != "gatekeeper" || len(r.Add) != 1 || r.Add[0].Name != CoreName || r.Add[0].Serve == nil {
 		t.Fatalf("%+v", r)
 	}
 }

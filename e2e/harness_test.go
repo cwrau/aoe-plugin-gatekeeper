@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/testkv"
 )
 
 // syncBuffer is a goroutine-safe output sink.
@@ -250,13 +252,14 @@ type worker struct {
 
 	mu       sync.Mutex
 	settings map[string]any
+	kv       *testkv.KV
 	replies  map[string]chan string
 	gets     int
 }
 
-func startWorker(t *testing.T, bin string, settings map[string]any) *worker {
+func startWorker(t *testing.T, bin string, settings map[string]any, kv *testkv.KV) *worker {
 	t.Helper()
-	w := &worker{settings: settings, replies: map[string]chan string{}, exited: make(chan struct{})}
+	w := &worker{settings: settings, kv: kv, replies: map[string]chan string{}, exited: make(chan struct{})}
 	w.cmd = exec.Command(bin)
 	// No XDG_RUNTIME_DIR: an empty admin_socket setting must not be able to
 	// fall back to the live gatekeeper's socket.
@@ -308,11 +311,17 @@ func (w *worker) read(t *testing.T, r io.Reader) {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params struct {
-				Key string `json:"key"`
+				Key      string          `json:"key"`
+				Value    json.RawMessage `json:"value"`
+				Expected json.RawMessage `json:"expected"`
 			} `json:"params"`
 		}
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			t.Errorf("non-JSON line on worker stdout (%d bytes)", len(line))
+			continue
+		}
+		if res, ok := w.kv.Answer(m.Method, m.Params.Key, m.Params.Value, m.Params.Expected); ok {
+			_, _ = io.WriteString(w.stdin, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":`+res+"}\n")
 			continue
 		}
 		if m.Method == "config.get" {
@@ -343,6 +352,25 @@ func (w *worker) read(t *testing.T, r io.Reader) {
 // call sends one host request and returns the worker's reply line.
 func (w *worker) call(t *testing.T, id, method string, params any) string {
 	t.Helper()
+	return w.callWithin(t, 15*time.Second, id, method, params)
+}
+
+// notify sends a host notification, which has no id and gets no reply.
+func (w *worker) notify(t *testing.T, method string, params any) {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.stdin.Write(append(b, '\n')); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// start sends one host request without waiting; the returned channel yields the
+// reply line.
+func (w *worker) start(t *testing.T, id, method string, params any) chan string {
+	t.Helper()
 	ch := make(chan string, 1)
 	w.mu.Lock()
 	w.replies[id] = ch
@@ -354,12 +382,25 @@ func (w *worker) call(t *testing.T, id, method string, params any) string {
 	if _, err := w.stdin.Write(append(b, '\n')); err != nil {
 		t.Fatal(err)
 	}
+	return ch
+}
+
+// callWithin is call with its own deadline, for requests that wait on a human
+// approval.
+func (w *worker) callWithin(t *testing.T, within time.Duration, id, method string, params any) string {
+	t.Helper()
+	return w.await(t, within, id, w.start(t, id, method, params))
+}
+
+// await waits for the reply line of a request started with start.
+func (w *worker) await(t *testing.T, within time.Duration, id string, ch chan string) string {
+	t.Helper()
 	select {
 	case line := <-ch:
 		return line
 	case <-w.exited:
 		t.Fatalf("worker exited before replying to %s", id)
-	case <-time.After(15 * time.Second):
+	case <-time.After(within):
 		t.Fatalf("no reply from worker to %s", id)
 	}
 	return ""

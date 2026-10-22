@@ -3,9 +3,9 @@
 An Agent of Empires (AoE) plugin that
 routes a sandboxed session's MCP servers through
 gatekeeper-mcp. Credentials stay on
-the host: the sandbox only gets URLs and a per-launch bearer token (default
-expiry 720 h, revoked on the next launch), and tool calls follow gatekeeper's
-approval policy.
+the host: the sandbox only holds AoE's own per-server credential for the AoE
+daemon, never a gatekeeper token or an upstream secret, and tool calls follow
+gatekeeper's approval policy.
 
 On every launch and resume (`mcp.rewrite` hook) the worker:
 
@@ -13,9 +13,22 @@ On every launch and resume (`mcp.rewrite` hook) the worker:
    from the sandbox mounts),
 2. hands the original server definitions, secrets included, to gatekeeper's
    admin unix socket as upstreams,
-3. revokes the previous session with the same label,
-4. replaces the servers in the sandbox with `<gateway_url>/mcp/<name>` entries
-   plus the `gatekeeper` core entry.
+3. stores the session's gatekeeper token in the plugin's host storage,
+4. revokes the previous session with the same label,
+5. answers with `drop` for every proxied server, plus an entry of the same name
+   for each and one for the `gatekeeper` core tools, marked `serve` with
+   `prefix: false`.
+
+AoE turns those entries into servers served through this plugin (`mcp.serve`):
+`prefix: false` keeps the bare server name instead of AoE's default
+`<plugin prefix>__<name>` key, so the entry replaces the original of that name,
+tool names (`mcp__<server>__<tool>`) and
+gatekeeper's `mcp:<server>/<tool>` policy rules are unchanged. The sandbox
+connects to the AoE daemon with a credential AoE derives per session and server.
+The daemon forwards each agent call to this worker (`mcp.tools.list`,
+`mcp.tools.call`, `mcp.cancel`), and the worker replays it against gatekeeper's
+MCP listener on the host with the session's token. The worker never sees AoE's
+credentials and the sandbox never sees gatekeeper's.
 
 If the hook errors, AoE forwards zero servers for that sandboxed session (see
 "Security model and limits"). A failed revoke of the previous gatekeeper session
@@ -27,8 +40,10 @@ is only logged; the hook still succeeds.
 aoe plugin install /path/to/aoe-plugin-gatekeeper
 ```
 
-Grant the `runtime.worker` and `mcp.rewrite` capabilities when asked. The
-worker is built with `go build` (see `aoe-plugin.toml`).
+Grant the `runtime.worker`, `mcp.rewrite` and `mcp.serve` capabilities when
+asked. The worker is built with `go build` (see `aoe-plugin.toml`). It needs an
+AoE with plugin-registered MCP servers (`api_version` 21, including the `serve`
+entries in the `mcp.rewrite` reply).
 
 AoE refuses to install from a source tree that contains the reserved
 `.aoe-build` output directory, so install from a clean copy or a fresh clone,
@@ -39,18 +54,28 @@ not pick up a newly installed plugin until it is restarted (`aoe serve
 gatekeeper needs the upstream proxy enabled (`gatekeeper-mcp`); its policy for
 proxied tools lives under `mcp:` in gatekeeper's `config.yaml` (default tier 2).
 
+The sandbox reaches the AoE daemon, not gatekeeper. On Linux AoE does this over
+a unix socket mounted into the sandbox container, with no bind address or
+allowed host to set up. Containers created before AoE added that mount, and VM
+backed runtimes (Docker Desktop, a Podman machine), fall back to
+`host.containers.internal`, which needs the daemon bound to a non-loopback
+address with that host allowed (`--allowed-host`). A session with no route gets
+none of gatekeeper's servers and AoE raises a notification naming the cause; see
+the AoE plugin API docs.
+
 ## Settings
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `gateway_url` | `http://host.containers.internal:8787` | How the sandbox reaches gatekeeper. http(s) only, no credentials, query or fragment. |
+| `mcp_url` | `http://127.0.0.1:8787` | How the worker, on the host, reaches gatekeeper's MCP listener. http(s) only, no credentials, query or fragment. |
 | `admin_socket` | `$XDG_RUNTIME_DIR/gatekeeper/admin.sock` | gatekeeper's admin unix socket on the host. |
 | `profile` | empty (gatekeeper's default) | Policy profile for registered sessions. |
 | `session_expiry_hours` | `720` | Session lifetime, 1 to 720. A backstop; sessions are rotated per launch. |
 | `rules` | empty | Ordered list of `{match, mode}`, first match wins. |
 
-Settings are re-read on every hook call, so a changed rule applies to the next
-launch. An invalid setting fails the hook; there is no fallback.
+Settings are re-read on every hook call and every proxied request, so a changed
+rule applies to the next launch. An invalid setting fails the hook; there is no
+fallback.
 
 ## Rules
 
@@ -68,6 +93,13 @@ intended. Modes:
 Rules match by server NAME ONLY. A project `.mcp.json` server whose name
 matches a passthrough glob goes into the sandbox unproxied with whatever env it
 carries. Over-broad globs such as `*` passthrough are dangerous.
+
+A server another plugin's hook serves through AoE reaches this hook as a hidden
+served entry: just a name and the serving plugin, with the url and credential
+withheld. gatekeeper cannot proxy it, so it is dropped unless a `passthrough`
+rule names it; its calls then go straight to that plugin and skip gatekeeper's
+policy and approval. A served entry that also carries a definition fails the
+hook.
 
 gatekeeper accepts at most 64 upstream definitions per session (and caps the
 request body size); above that the hook fails.
@@ -96,16 +128,45 @@ request body size); above that the hook fails.
   under `<app_dir>/plugin-workers/` (AoE's app data directory).
 - Sessions are rotated on every launch; the configured session expiry (default
   720 h) is only a backstop.
+- The sandbox never holds a gatekeeper token. The worker keeps each session's
+  token in memory and in the plugin's host-backed storage (one key, capped at
+  256 sessions, expired entries pruned), so a restarted worker keeps serving
+  running sessions. The storage lives in AoE's app data directory, readable by
+  the host user like gatekeeper's own state.
+- The sandbox's credential opens one served server for one session on the AoE
+  daemon and nothing else. The `serve` entries in the hook reply are resolved
+  after the last hook, so no `mcp.rewrite` plugin sees their credentials.
+- `mcp.serve` is a grant of its own. A worker holding it answers every tool call
+  an agent makes through its servers, so it sees the arguments and results.
+- Proxied calls have a 10 minute ceiling (gatekeeper approvals can wait that
+  long) and results over 4 MiB are rejected. When the agent abandons a call,
+  AoE sends `mcp.cancel` and the worker aborts the request to gatekeeper, which
+  withdraws the pending approval. Errors a proxied call returns carry fixed
+  text; nothing gatekeeper or the host answered is passed on.
+- The worker answers no `mcp.session.servers`: it serves exactly what its hook
+  reply names.
 
 ## Known limits
 
 - The path map comes from the hook's `sandbox.mounts`, which AoE builds the same
-  way as the container mounts (needs an AoE with the `mcp.rewrite` hook,
-  `api_version` 18). A host path that contains gatekeeper's own state, socket,
+  way as the container mounts (needs an AoE with plugin-registered MCP servers,
+  `api_version` 21). A host path that contains gatekeeper's own state, socket,
   config or audit directory is refused by gatekeeper and fails the whole hook;
   the reason is in the worker log.
-- gatekeeper answers MCP requests as `text/event-stream`; a client must send
-  `Accept: application/json, text/event-stream`.
+- The sandbox reaches the AoE daemon, not gatekeeper, so gatekeeper's own
+  listener only has to be reachable from the host. Sandboxes without the unix
+  socket route (VM-backed runtimes, containers created before the mount) need the
+  non-loopback bind described under "Install"; without a route they get no
+  gatekeeper servers, with a notification from AoE.
+- Structured-view (ACP) sessions only; AoE gives terminal-view sessions no
+  plugin-served servers.
+- A `prefix: false` entry replaces a same-name server like any added entry, so
+  the core entry also replaces a user server named `gatekeeper`, which the
+  reply drops as well.
+- gatekeeper answers MCP requests as `text/event-stream`; the worker sends
+  `Accept: application/json, text/event-stream` and reads either form.
+- The worker sends no `initialize` before `tools/list` and `tools/call`:
+  gatekeeper's endpoint is stateless.
 - Gatekeeper sessions are not revoked when an AoE session is deleted (they
   expire, or are replaced on the next launch of the same session id).
 - OAuth-based MCP servers are out of scope.
@@ -120,5 +181,7 @@ GATEKEEPER_SRC=/path/to/gatekeeper-mcp go run -C magefiles mage.go -w .. e2eReal
 `e2eReal` builds the worker and a gatekeeper binary (from `GATEKEEPER_SRC`,
 default `../gatekeeper-mcp`) into a temp dir and runs `e2e/` (build tag
 `realgk`): it plays the AoE host against the real worker and a real gatekeeper
-on a scratch config, loopback ports and a stdio fixture upstream. It needs no
-network and never touches a running gatekeeper.
+on a scratch config, loopback ports and a stdio fixture upstream: the launch
+hook, then `mcp.tools.list`, `mcp.tools.call` and `mcp.cancel` as AoE forwards
+them, including approvals, rotation and a restarted worker. It needs no network
+and never touches a running gatekeeper. It does not run a real AoE daemon.

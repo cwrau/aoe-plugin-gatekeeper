@@ -32,7 +32,7 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.GatewayURL != "http://host.containers.internal:8787" || s.Expiry != 720*time.Hour || s.Profile != "" || len(s.Rules) != 0 {
+	if s.Expiry != 720*time.Hour || s.Profile != "" || len(s.Rules) != 0 {
 		t.Fatalf("%+v", s)
 	}
 	if sock != "/run/user/1000/gatekeeper/admin.sock" {
@@ -42,7 +42,6 @@ func TestLoadSettingsDefaults(t *testing.T) {
 
 func TestLoadSettingsValues(t *testing.T) {
 	s, sock, err := loadSettings(context.Background(), fakeCall(map[string]string{
-		"gateway_url":          `"https://gw.example:9000/"`,
 		"profile":              `"strict"`,
 		"session_expiry_hours": `24`,
 		"admin_socket":         `"/tmp/a.sock"`,
@@ -51,7 +50,7 @@ func TestLoadSettingsValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.GatewayURL != "https://gw.example:9000/" || s.Profile != "strict" || s.Expiry != 24*time.Hour || sock != "/tmp/a.sock" {
+	if s.Profile != "strict" || s.Expiry != 24*time.Hour || sock != "/tmp/a.sock" {
 		t.Fatalf("%+v %s", s, sock)
 	}
 	if len(s.Rules) != 2 || s.Rules[0] != (rules.Rule{Match: "fs", Mode: rules.Passthrough}) {
@@ -68,12 +67,6 @@ func TestLoadSettingsErrors(t *testing.T) {
 		"host error":      {fakeCall(nil, map[string]bool{"rules": true}), good},
 		"bad rules":       {fakeCall(map[string]string{"rules": `[{"match":"x","mode":"nope"}]`}, nil), good},
 		"rules not list":  {fakeCall(map[string]string{"rules": `"x"`}, nil), good},
-		"bad url":         {fakeCall(map[string]string{"gateway_url": `"ftp://x"`}, nil), good},
-		"no host":         {fakeCall(map[string]string{"gateway_url": `"http://"`}, nil), good},
-		"url userinfo":    {fakeCall(map[string]string{"gateway_url": `"http://u:p@gw:1"`}, nil), good},
-		"url query":       {fakeCall(map[string]string{"gateway_url": `"http://gw:1/?a=b"`}, nil), good},
-		"url fragment":    {fakeCall(map[string]string{"gateway_url": `"http://gw:1/#x"`}, nil), good},
-		"url not string":  {fakeCall(map[string]string{"gateway_url": `5`}, nil), good},
 		"expiry zero":     {fakeCall(map[string]string{"session_expiry_hours": `0`}, nil), good},
 		"expiry negative": {fakeCall(map[string]string{"session_expiry_hours": `-3`}, nil), good},
 		"expiry huge":     {fakeCall(map[string]string{"session_expiry_hours": `721`}, nil), good},
@@ -90,9 +83,6 @@ func TestLoadSettingsErrors(t *testing.T) {
 func TestLoadSettingsErrorsDoNotEchoValues(t *testing.T) {
 	good := env(map[string]string{"XDG_RUNTIME_DIR": "/r"})
 	for _, vals := range []map[string]string{
-		{"gateway_url": `"http://user:hunter2@gw:1"`},
-		{"gateway_url": `"ftp://hunter2"`},
-		{"gateway_url": `"http://gw:1/?token=hunter2"`},
 		{"session_expiry_hours": `"hunter2"`},
 		{"rules": `[{"match":"hunter2","mode":"nope"}]`},
 		{"rules": `"hunter2"`},
@@ -129,10 +119,42 @@ func TestLoadSettingsRejectsBadAdminSocket(t *testing.T) {
 	}
 }
 
-func TestLoadSettingsRejectsForceQueryURL(t *testing.T) {
-	_, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"gateway_url": `"http://gw:1/?"`}, nil), env(map[string]string{"XDG_RUNTIME_DIR": "/r"}))
-	if err == nil {
-		t.Fatal("want error")
+func TestLoadMCPURLDefaultAndValue(t *testing.T) {
+	got, err := loadMCPURL(context.Background(), fakeCall(nil, nil))
+	if err != nil || got != "http://127.0.0.1:8787" {
+		t.Fatalf("default: %q %v", got, err)
+	}
+	got, err = loadMCPURL(context.Background(), fakeCall(map[string]string{"mcp_url": `"https://gw.example:9000/"`}, nil))
+	if err != nil || got != "https://gw.example:9000/" {
+		t.Fatalf("value: %q %v", got, err)
+	}
+}
+
+func TestLoadMCPURLErrors(t *testing.T) {
+	for name, vals := range map[string]map[string]string{
+		"bad scheme":   {"mcp_url": `"ftp://x"`},
+		"no host":      {"mcp_url": `"http://"`},
+		"userinfo":     {"mcp_url": `"http://u:p@gw:1"`},
+		"query":        {"mcp_url": `"http://gw:1/?a=b"`},
+		"force query":  {"mcp_url": `"http://gw:1/?"`},
+		"fragment":     {"mcp_url": `"http://gw:1/#x"`},
+		"not a string": {"mcp_url": `5`},
+	} {
+		if _, err := loadMCPURL(context.Background(), fakeCall(vals, nil)); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+	if _, err := loadMCPURL(context.Background(), fakeCall(nil, map[string]bool{"mcp_url": true})); err == nil {
+		t.Error("host error: want error")
+	}
+}
+
+func TestLoadMCPURLErrorsDoNotEchoValues(t *testing.T) {
+	for _, v := range []string{`"http://user:hunter2@gw:1"`, `"ftp://hunter2"`, `"http://gw:1/?token=hunter2"`} {
+		_, err := loadMCPURL(context.Background(), fakeCall(map[string]string{"mcp_url": v}, nil))
+		if err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: err %v", v, err)
+		}
 	}
 }
 
