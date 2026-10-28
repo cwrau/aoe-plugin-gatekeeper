@@ -1,0 +1,111 @@
+package pages
+
+import (
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/approvals"
+)
+
+// The manifest must declare every UI slot the worker pushes to (AoE rejects a
+// push to an undeclared slot) and every capability its host calls need.
+
+func manifest(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("../aoe-plugin.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// uiBlocks returns the key/value pairs of each [[ui]] table.
+func uiBlocks(m string) []map[string]string {
+	var out []map[string]string
+	parts := strings.Split(m, "[[ui]]")[1:]
+	for _, part := range parts {
+		block := map[string]string{}
+		for line := range strings.SplitSeq(part, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "[") {
+				break // the next table
+			}
+			if k, v, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(line, "#") {
+				block[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"`)
+			}
+		}
+		out = append(out, block)
+	}
+	return out
+}
+
+func TestManifestDeclaresEveryApprovalSlot(t *testing.T) {
+	blocks := uiBlocks(manifest(t))
+	want := []struct{ slot, id string }{
+		{approvals.SlotHeader, approvals.HeaderID},
+		{approvals.SlotBadge, approvals.BadgeID},
+		{approvals.SlotPane, approvals.PaneID},
+		{approvals.SlotPage, approvals.PageID},
+	}
+	for _, w := range want {
+		found := false
+		for _, b := range blocks {
+			found = found || (b["slot"] == w.slot && b["id"] == w.id)
+		}
+		if !found {
+			t.Errorf("manifest has no [[ui]] slot %q id %q", w.slot, w.id)
+		}
+	}
+}
+
+func TestManifestPageEntryExistsAndIsTitled(t *testing.T) {
+	for _, b := range uiBlocks(manifest(t)) {
+		if b["slot"] != approvals.SlotPage {
+			continue
+		}
+		if b["title"] == "" || b["entry"] == "" {
+			t.Fatalf("page needs a title and an entry: %v", b)
+		}
+		if _, err := os.Stat("../" + b["entry"]); err != nil {
+			t.Fatalf("page entry %q: %v", b["entry"], err)
+		}
+		if !strings.HasSuffix(b["entry"], ".html") {
+			t.Fatalf("page entry %q is not an .html file", b["entry"])
+		}
+		// Opens the page on one approval from a toast or a phone link; hosts
+		// without deep links ignore the key.
+		if b["deep_link"] != "true" {
+			t.Fatalf("the approvals page must opt in to deep links: %v", b)
+		}
+		return
+	}
+	t.Fatal("no page slot")
+}
+
+func TestManifestCapabilitiesCoverTheWorkersHostCalls(t *testing.T) {
+	m := manifest(t)
+	caps := regexp.MustCompile(`(?m)^capabilities\s*=\s*\[(.*)\]`).FindStringSubmatch(m)
+	if caps == nil {
+		t.Fatal("no capabilities line")
+	}
+	for _, c := range []string{"runtime.worker", "mcp.rewrite", "mcp.serve", "notifications", "session.read"} {
+		if !strings.Contains(caps[1], `"`+c+`"`) {
+			t.Errorf("capability %q missing: toasts need notifications, session titles and the page's session list need session.read", c)
+		}
+	}
+}
+
+func TestManifestAPIVersionCoversThePageAndHeaderSlots(t *testing.T) {
+	m := regexp.MustCompile(`(?m)^api_version\s*=\s*(\d+)`).FindStringSubmatch(manifest(t))
+	if m == nil {
+		t.Fatal("no api_version")
+	}
+	v, _ := strconv.Atoi(m[1])
+	// page needs 16, header-start 17, mcp.rewrite 20, mcp.serve 21.
+	if v < 21 {
+		t.Fatalf("api_version %d", v)
+	}
+}

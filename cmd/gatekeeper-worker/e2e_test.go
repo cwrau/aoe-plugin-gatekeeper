@@ -119,7 +119,7 @@ func runWorkerSeq(t *testing.T, kv *testkv.KV, valueSets []map[string]string, re
 	var logs syncBuffer
 	conn := jsonrpc.NewConn(workerOutW)
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	wire(conn, func(string) string { return "" }, logger)
+	wire(context.Background(), conn, func(string) string { return "" }, logger)
 	done := make(chan error, 1)
 	go func() { done <- conn.Serve(context.Background(), hostOutR) }()
 

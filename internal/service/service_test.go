@@ -623,3 +623,33 @@ func TestRevokeFailuresAreLoggedWithCause(t *testing.T) {
 		t.Fatalf("log: %s", logs.String())
 	}
 }
+
+// The plugin must not assume Claude: aoe sends the agent's name, and every agent
+// (claude-code, pi through pi-acp, codex, omp, an empty one) gets the same
+// registration and the same reply.
+func TestRewriteDoesNotDependOnTheAgent(t *testing.T) {
+	var replies []string
+	for _, agent := range []string{"claude-code", "pi", "codex", "omp", "some-new-agent", ""} {
+		var r rewrite.Request
+		if err := json.Unmarshal(req("s1"), &r); err != nil {
+			t.Fatal(err)
+		}
+		r.Agent = agent
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gk := newFake()
+		res, err := svc(gk, nil).Rewrite(context.Background(), b)
+		if err != nil {
+			t.Fatalf("agent %q: %v", agent, err)
+		}
+		out, _ := json.Marshal(res)
+		replies = append(replies, string(out)+"|"+strings.Join(gk.calls, ","))
+	}
+	for i, got := range replies[1:] {
+		if got != replies[0] {
+			t.Errorf("agent #%d answered differently from the first:\n got  %s\n want %s", i+1, got, replies[0])
+		}
+	}
+}

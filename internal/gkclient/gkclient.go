@@ -32,7 +32,9 @@ var idPattern = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
 
 var errInvalidID = errors.New("invalid gatekeeper session id")
 
-type Client struct{ http *http.Client }
+// Client talks to the admin socket: http for one-shot requests, stream for the
+// long-lived event stream, which must not have an overall timeout.
+type Client struct{ http, stream *http.Client }
 
 type Session struct {
 	ID    string `json:"id"`
@@ -49,16 +51,19 @@ func (e *StatusError) Error() string {
 }
 
 func New(socketPath string) *Client {
-	return &Client{http: &http.Client{
-		Timeout: requestTimeout,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+	client := func(timeout time.Duration) *http.Client {
+		return &http.Client{
+			Timeout: timeout,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+				},
+				DisableKeepAlives: true,
 			},
-			DisableKeepAlives: true,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+	return &Client{http: client(requestTimeout), stream: client(0)}
 }
 
 // def is the upstream definition as gatekeeper accepts it: rewrite.Server

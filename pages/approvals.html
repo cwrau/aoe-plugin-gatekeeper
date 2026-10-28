@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Approvals</title>
+<style>
+  :root {
+    color-scheme: dark light;
+    --bg: var(--color-surface-900, #16161e);
+    --panel: var(--color-surface-850, #1c1d27);
+    --card: var(--color-surface-800, #232433);
+    --line: var(--color-surface-700, #34364a);
+    --text: var(--color-text-primary, #e6e6ef);
+    --muted: var(--color-text-muted, #9a9cb0);
+    --success: var(--color-status-running, #4ec07a);
+    --danger: var(--color-status-error-text, #f0707a);
+    --warn: var(--color-status-warning, #e6b450);
+    --info: var(--color-brand-500, #6f9cf0);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 13px/1.45 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 14px; margin: 0; font-weight: 600; }
+  header .meta { color: var(--muted); font-size: 12px; margin-left: auto; }
+  main { max-width: 980px; margin: 0 auto; padding: 14px 16px 40px; }
+  h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 8px; }
+  #notice { margin: 12px auto 0; max-width: 980px; padding: 0 16px; }
+  .banner { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--muted); }
+  .banner.danger { border-color: var(--danger); color: var(--danger); }
+  .banner.warn { border-color: var(--warn); color: var(--warn); }
+  .empty { color: var(--muted); padding: 10px 2px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; }
+  .card.focus { border-color: var(--info); box-shadow: 0 0 0 1px var(--info); }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .tool { font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+  .chip { display: inline-block; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; color: var(--muted); }
+  .chip.success { color: var(--success); border-color: var(--success); }
+  .chip.danger { color: var(--danger); border-color: var(--danger); }
+  .chip.warn { color: var(--warn); border-color: var(--warn); }
+  .chip.info { color: var(--info); border-color: var(--info); }
+  .meta-line { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin: 10px 0 3px; }
+  pre.args { margin: 0; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px;
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
+  .fact { display: flex; gap: 8px; font-size: 12px; }
+  .fact .k { color: var(--muted); min-width: 90px; }
+  .fact .v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-word; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+  button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--info); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--info); color: #101018; border-color: var(--info); font-weight: 600; }
+  button.danger { color: var(--danger); border-color: var(--danger); }
+  button.link { background: none; border: none; padding: 0; color: var(--info); text-decoration: underline; }
+  input.reason { flex: 1 1 220px; min-width: 160px; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; }
+  .err { color: var(--danger); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  tr.focus td { background: var(--card); }
+  td.tool { font-weight: 400; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Gatekeeper approvals</h1>
+  <span id="status" class="chip"></span>
+  <span id="meta" class="meta"></span>
+</header>
+<div id="notice"></div>
+<main>
+  <h2>Waiting for you <span id="count"></span></h2>
+  <div id="cards"></div>
+  <div id="more"></div>
+  <h2>Recent decisions</h2>
+  <div id="history"></div>
+</main>
+<script>
+"use strict";
+
+const PLUGIN_ID = "io.cwrau.gatekeeper";
+const PAGE_ID = "approvals";
+const REFRESH_MS = 2000;
+// An Approve click waits this long for its confirmation.
+const CONFIRM_MS = 15000;
+// A decision that the state does not confirm within this long is unlocked again.
+const BUSY_MS = 15000;
+const BY = {
+  "ext:aoe-ui": "this page",
+  "approval-page": "phone page",
+  "admin-cli": "gatekeeper CLI",
+  "session-revoked": "session ended",
+  "": "no one",
+};
+
+// ---- the bridge: one MessageChannel to the dashboard, requests answered by id.
+let nextId = 0;
+const waiting = new Map();
+const channel = new MessageChannel();
+const port = channel.port1;
+const ctx = { readOnly: false, cityhall: false, link: null };
+
+port.onmessage = (event) => {
+  const msg = event.data;
+  if (!msg || msg.aoeBridge !== 1) return;
+  if (msg.event) {
+    if (msg.event === "theme" && msg.data && msg.data.cssVars) {
+      for (const [name, value] of Object.entries(msg.data.cssVars)) {
+        document.documentElement.style.setProperty(name, String(value));
+      }
+    } else if (msg.event === "context" && msg.data) {
+      ctx.readOnly = msg.data.readOnly === true;
+      ctx.cityhall = msg.data.cityhall === true;
+      setLink(msg.data.link);
+    } else if (msg.event === "link" && msg.data) {
+      setLink(msg.data.link);
+    }
+    return;
+  }
+  const done = waiting.get(msg.id);
+  if (!done) return;
+  waiting.delete(msg.id);
+  if (msg.error) done.reject(msg.error);
+  else done.resolve(msg.result);
+};
+
+function call(method, params) {
+  const id = ++nextId;
+  return new Promise((resolve, reject) => {
+    waiting.set(id, { resolve, reject });
+    port.postMessage({ aoeBridge: 1, id, method, params });
+    setTimeout(() => {
+      if (waiting.delete(id)) reject({ code: "timeout", message: method + " timed out" });
+    }, 5000);
+  });
+}
+
+function connect() {
+  const id = ++nextId;
+  return new Promise((resolve, reject) => {
+    waiting.set(id, { resolve, reject });
+    parent.postMessage(
+      { aoeBridge: 1, id, method: "ready", params: { nonce: location.hash.slice(1) } },
+      "*",
+      [channel.port2],
+    );
+  });
+}
+
+// ---- state
+let state = null;            // the worker's last payload
+let titles = new Map();      // AoE session id -> title
+let confirming = new Map();  // approval id -> when Approve was clicked
+let busy = new Map();        // approval id -> when a decision was sent
+let errors = new Map();      // approval id -> message
+let reasons = new Map();     // approval id -> typed denial reason (kept across redraws)
+let focusId = null;          // approval id a link asked for
+let focusScrolled = false;
+let lastKey = "";
+
+function setLink(value) {
+  focusId = typeof value === "string" && /^[A-Za-z0-9._~-]{1,128}$/.test(value) ? value : null;
+  focusScrolled = false;
+  lastKey = "";
+  render();
+}
+
+// ---- tiny DOM helpers: text only ever goes in through textContent.
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+function chip(text, tone) {
+  return el("span", "chip" + (tone ? " " + tone : ""), text);
+}
+
+function button(label, cls, onClick, disabled) {
+  const b = el("button", cls, label);
+  b.type = "button";
+  b.disabled = !!disabled;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function fmtTime(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleString();
+}
+
+function remaining(iso) {
+  const left = Date.parse(iso) - Date.now();
+  if (isNaN(left)) return "";
+  if (left <= 0) return "expired";
+  const s = Math.floor(left / 1000);
+  return "expires in " + Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+}
+
+function sessionLabel(id) {
+  return id ? (titles.get(id) || id) : "";
+}
+
+function sessionNode(id, label) {
+  if (!id) return el("span", "chip", label ? label : "not an AoE session");
+  const b = button(sessionLabel(id), "link", () => {
+    call("openSession", { id }).catch(() => {});
+  });
+  b.title = "Open this session";
+  return b;
+}
+
+// ---- actions
+function decide(method, params, id) {
+  busy.set(id, Date.now());
+  errors.delete(id);
+  confirming.delete(id);
+  render(true);
+  call("action", { method, params }).catch((e) => {
+    busy.delete(id);
+    errors.set(id, e && e.code === "read_only" ? "The dashboard is read-only." : "The decision was not sent (" + ((e && e.code) || "error") + ").");
+    render(true);
+  });
+}
+
+function approve(p) {
+  decide("approval.approve", { id: p.id, confirmed: true }, p.id);
+}
+
+function deny(p) {
+  const reason = (reasons.get(p.id) || "").trim();
+  decide("approval.deny", reason ? { id: p.id, reason } : { id: p.id }, p.id);
+}
+
+// ---- rendering
+function card(p, canDecide) {
+  const c = el("div", "card" + (p.id === focusId ? " focus" : ""));
+  c.dataset.id = p.id;
+
+  const top = el("div", "row");
+  top.appendChild(el("span", "tool", p.tool));
+  top.appendChild(sessionNode(p.session, p.label));
+  if (p.rule) top.appendChild(chip("rule: " + p.rule, "info"));
+  c.appendChild(top);
+
+  const when = el("div", "meta-line");
+  when.appendChild(document.createTextNode("asked " + fmtTime(p.requestedAt) + " · "));
+  const left = el("span", "expires", remaining(p.expiresAt));
+  left.dataset.expires = p.expiresAt;
+  when.appendChild(left);
+  c.appendChild(when);
+
+  if (p.arguments) {
+    c.appendChild(el("div", "label", "Arguments"));
+    c.appendChild(el("pre", "args", p.arguments));
+  }
+  if (p.facts && p.facts.length) {
+    c.appendChild(el("div", "label", "Details"));
+    for (const f of p.facts) {
+      const r = el("div", "fact");
+      r.appendChild(el("span", "k", f.key));
+      r.appendChild(el("span", "v", f.value));
+      c.appendChild(r);
+    }
+  }
+
+  const isBusy = busy.has(p.id);
+  const actions = el("div", "actions");
+  if (p.truncated) {
+    actions.appendChild(el("span", "banner warn", "Part of this call is too long to show in full here, so it cannot be approved from this page. Deny it, or decide on gatekeeper's own approval page or CLI."));
+  }
+  if (!canDecide) {
+    c.appendChild(actions);
+    return c;
+  }
+  if (!p.truncated) {
+    if (confirming.has(p.id)) {
+      actions.appendChild(button("Confirm approve", "primary", () => approve(p), isBusy));
+      actions.appendChild(button("Cancel", "", () => { confirming.delete(p.id); render(true); }, isBusy));
+    } else {
+      actions.appendChild(button("Approve…", "", () => { confirming.set(p.id, Date.now()); render(true); }, isBusy));
+    }
+  }
+  const input = el("input", "reason");
+  input.type = "text";
+  input.maxLength = 200;
+  input.placeholder = "Reason shown to the agent (optional)";
+  input.value = reasons.get(p.id) || "";
+  input.dataset.key = "reason-" + p.id;
+  input.addEventListener("input", () => reasons.set(p.id, input.value));
+  actions.appendChild(input);
+  actions.appendChild(button("Deny", "danger", () => deny(p), isBusy));
+  if (isBusy) actions.appendChild(el("span", "meta-line", "waiting for gatekeeper…"));
+  if (errors.has(p.id)) actions.appendChild(el("span", "err", errors.get(p.id)));
+  c.appendChild(actions);
+  return c;
+}
+
+function historyTable(rows) {
+  const t = el("table");
+  const head = el("tr");
+  for (const h of ["When", "Tool", "Session", "Outcome", "By", "Reason"]) head.appendChild(el("th", "", h));
+  t.appendChild(head);
+  for (const d of rows) {
+    const tr = el("tr", d.id === focusId ? "focus" : "");
+    tr.appendChild(el("td", "", fmtTime(d.at)));
+    tr.appendChild(el("td", "tool", d.tool || "(unknown)"));
+    const s = el("td");
+    s.appendChild(sessionNode(d.session, ""));
+    tr.appendChild(s);
+    const tone = { approved: "success", denied: "danger", timeout: "warn" }[d.outcome] || "";
+    const o = el("td");
+    o.appendChild(chip(d.outcome === "gone" ? "decided while away" : d.outcome, tone));
+    tr.appendChild(o);
+    tr.appendChild(el("td", "", d.channel in BY ? BY[d.channel] : d.channel));
+    tr.appendChild(el("td", "", d.reason || ""));
+    t.appendChild(tr);
+  }
+  return t;
+}
+
+function render(force) {
+  if (!state) return;
+  const key = JSON.stringify([state, [...confirming.keys()], [...busy.keys()], [...errors], ctx, focusId, [...titles]]);
+  if (!force && key === lastKey) return;
+  lastKey = key;
+
+  const typing = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+  const status = document.getElementById("status");
+  status.textContent = state.connected ? "connected" : "gatekeeper offline";
+  status.className = "chip " + (state.connected ? "success" : "danger");
+
+  const notice = document.getElementById("notice");
+  notice.replaceChildren();
+  if (!state.connected) notice.appendChild(el("div", "banner danger", "Cannot reach gatekeeper, so what is waiting is not shown and nothing can be decided here. Use the phone page or the gatekeeper CLI."));
+  else if (ctx.readOnly || ctx.cityhall) notice.appendChild(el("div", "banner warn", "The dashboard is read-only: you can look, but not decide."));
+
+  const canDecide = state.connected && !ctx.readOnly && !ctx.cityhall;
+  document.getElementById("count").textContent = state.pending.length ? "(" + state.pending.length + (state.more ? "+" + state.more : "") + ")" : "";
+  const cards = document.getElementById("cards");
+  cards.replaceChildren();
+  if (!state.pending.length) cards.appendChild(el("div", "empty", state.connected ? "Nothing is waiting." : ""));
+  for (const p of state.pending) cards.appendChild(card(p, canDecide));
+  const more = document.getElementById("more");
+  more.replaceChildren();
+  if (state.more) more.appendChild(el("div", "banner warn", state.more + " more waiting that do not fit here. Decide these on the phone page or the gatekeeper CLI."));
+
+  const history = document.getElementById("history");
+  history.replaceChildren();
+  if (state.history.length) history.appendChild(historyTable(state.history));
+  else history.appendChild(el("div", "empty", "Nothing decided yet."));
+
+  document.getElementById("meta").textContent = "updated " + new Date().toLocaleTimeString();
+
+  if (typing) {
+    const again = document.querySelector('[data-key="' + typing + '"]');
+    if (again) again.focus();
+  }
+  if (focusId && !focusScrolled) {
+    const target = document.querySelector('.card[data-id="' + focusId + '"]') || document.querySelector("tr.focus");
+    if (target) {
+      focusScrolled = true;
+      target.scrollIntoView({ block: "center" });
+    }
+  }
+}
+
+function tickCountdowns() {
+  for (const n of document.querySelectorAll("[data-expires]")) n.textContent = remaining(n.dataset.expires);
+  const now = Date.now();
+  let changed = false;
+  for (const [id, at] of confirming) if (now - at > CONFIRM_MS) { confirming.delete(id); changed = true; }
+  for (const [id, at] of busy) if (now - at > BUSY_MS) { busy.delete(id); changed = true; }
+  if (changed) render(true);
+}
+
+function readState(reply) {
+  const entries = (reply && reply.entries) || [];
+  const entry = entries.find((e) => e.plugin_id === PLUGIN_ID && e.slot === "page" && e.id === PAGE_ID);
+  const p = entry && entry.payload;
+  if (!p || p.version !== 1 || !Array.isArray(p.pending) || !Array.isArray(p.history)) return null;
+  return p;
+}
+
+async function refresh() {
+  try {
+    const [ui, sessions] = await Promise.all([call("plugins.uiState"), call("sessions.list").catch(() => null)]);
+    const next = readState(ui);
+    if (!next) return;
+    if (sessions && Array.isArray(sessions.sessions || sessions)) {
+      titles = new Map((sessions.sessions || sessions).map((s) => [s.id, s.title || s.id]));
+    }
+    const stillPending = new Set(next.pending.map((p) => p.id));
+    for (const id of [...busy.keys()]) if (!stillPending.has(id)) busy.delete(id);
+    for (const id of [...confirming.keys()]) if (!stillPending.has(id)) confirming.delete(id);
+    for (const id of [...reasons.keys()]) if (!stillPending.has(id)) reasons.delete(id);
+    state = next;
+    render();
+  } catch (e) {
+    document.getElementById("meta").textContent = "dashboard not answering";
+  }
+}
+
+connect().then(refresh, () => {
+  document.getElementById("notice").appendChild(el("div", "banner danger", "Could not reach the dashboard."));
+});
+setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
+setInterval(tickCountdowns, 1000);
+</script>
+</body>
+</html>

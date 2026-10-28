@@ -214,3 +214,40 @@ func TestLoadSettingsRejectsOverlongSocketPaths(t *testing.T) {
 		t.Fatal("104 bytes must fail")
 	}
 }
+
+func TestLoadAdminSocketDefaultAndValue(t *testing.T) {
+	sock, err := loadAdminSocket(context.Background(), fakeCall(nil, nil), env(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1000"}))
+	if err != nil || sock != "/run/user/1000/gatekeeper/admin.sock" {
+		t.Fatalf("default: %q %v", sock, err)
+	}
+	sock, err = loadAdminSocket(context.Background(), fakeCall(map[string]string{"admin_socket": `"/tmp/a.sock"`}, nil), env(nil))
+	if err != nil || sock != "/tmp/a.sock" {
+		t.Fatalf("value: %q %v", sock, err)
+	}
+}
+
+func TestLoadAdminSocketIgnoresOtherSettings(t *testing.T) {
+	// The approvals stream must not die because the hook's rules are invalid.
+	bad := map[string]string{"admin_socket": `"/tmp/a.sock"`, "rules": `[{"match":"x","mode":"nope"}]`, "session_expiry_hours": `0`}
+	sock, err := loadAdminSocket(context.Background(), fakeCall(bad, nil), env(nil))
+	if err != nil || sock != "/tmp/a.sock" {
+		t.Fatalf("%q %v", sock, err)
+	}
+}
+
+func TestLoadAdminSocketErrors(t *testing.T) {
+	for name, c := range map[string]struct {
+		call func(context.Context, string, any) (json.RawMessage, error)
+		env  func(string) string
+	}{
+		"relative":       {fakeCall(map[string]string{"admin_socket": `"rel/a.sock"`}, nil), env(nil)},
+		"not a string":   {fakeCall(map[string]string{"admin_socket": `5`}, nil), env(nil)},
+		"too long":       {fakeCall(map[string]string{"admin_socket": `"/` + strings.Repeat("a", 110) + `"`}, nil), env(nil)},
+		"no runtime dir": {fakeCall(nil, nil), env(nil)},
+		"host error":     {fakeCall(nil, map[string]bool{"admin_socket": true}), env(map[string]string{"XDG_RUNTIME_DIR": "/r"})},
+	} {
+		if _, err := loadAdminSocket(context.Background(), c.call, c.env); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}

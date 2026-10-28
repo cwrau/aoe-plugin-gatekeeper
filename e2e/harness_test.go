@@ -255,11 +255,68 @@ type worker struct {
 	kv       *testkv.KV
 	replies  map[string]chan string
 	gets     int
+	sessions string // the sessions.list reply body
+
+	ui     chan uiCall // every ui.* and sessions.list request the worker made
+	uiSeen []uiCall    // what awaitUI has read so far, oldest first
+}
+
+// uiCall is a request the worker made to the host for the dashboard.
+type uiCall struct {
+	Method string
+	Params map[string]any
+}
+
+func (w *worker) sessionList() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.sessions == "" {
+		return `{"sessions":[]}`
+	}
+	return w.sessions
+}
+
+// mark returns how many ui requests the worker has sent so far, so a later
+// awaitUIFrom can insist on something newer.
+func (w *worker) mark() int {
+	for {
+		select {
+		case c := <-w.ui:
+			w.uiSeen = append(w.uiSeen, c)
+		default:
+			return len(w.uiSeen)
+		}
+	}
+}
+
+// awaitUI returns the first ui.* request, past or future, that satisfies ok.
+func (w *worker) awaitUI(t *testing.T, what string, ok func(uiCall) bool) uiCall {
+	t.Helper()
+	return w.awaitUIFrom(t, 0, what, ok)
+}
+
+// awaitUIFrom is awaitUI limited to requests from index from on (see mark).
+func (w *worker) awaitUIFrom(t *testing.T, from int, what string, ok func(uiCall) bool) uiCall {
+	t.Helper()
+	timeout := time.After(30 * time.Second)
+	for i := from; ; {
+		for ; i < len(w.uiSeen); i++ {
+			if ok(w.uiSeen[i]) {
+				return w.uiSeen[i]
+			}
+		}
+		select {
+		case c := <-w.ui:
+			w.uiSeen = append(w.uiSeen, c)
+		case <-timeout:
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
 }
 
 func startWorker(t *testing.T, bin string, settings map[string]any, kv *testkv.KV) *worker {
 	t.Helper()
-	w := &worker{settings: settings, kv: kv, replies: map[string]chan string{}, exited: make(chan struct{})}
+	w := &worker{settings: settings, kv: kv, replies: map[string]chan string{}, exited: make(chan struct{}), ui: make(chan uiCall, 1000)}
 	w.cmd = exec.Command(bin)
 	// No XDG_RUNTIME_DIR: an empty admin_socket setting must not be able to
 	// fall back to the live gatekeeper's socket.
@@ -318,6 +375,22 @@ func (w *worker) read(t *testing.T, r io.Reader) {
 		}
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			t.Errorf("non-JSON line on worker stdout (%d bytes)", len(line))
+			continue
+		}
+		if strings.HasPrefix(m.Method, "ui.") || m.Method == "sessions.list" {
+			var u struct {
+				Params map[string]any `json:"params"`
+			}
+			_ = json.Unmarshal([]byte(line), &u)
+			select {
+			case w.ui <- uiCall{m.Method, u.Params}:
+			default: // nobody is waiting for these; never stall the reader
+			}
+			result := `{"ok":true}`
+			if m.Method == "sessions.list" {
+				result = w.sessionList()
+			}
+			_, _ = io.WriteString(w.stdin, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":`+result+"}\n")
 			continue
 		}
 		if res, ok := w.kv.Answer(m.Method, m.Params.Key, m.Params.Value, m.Params.Expected); ok {

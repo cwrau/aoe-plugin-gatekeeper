@@ -158,29 +158,48 @@ func loadSettings(ctx context.Context, call callFunc, getenv func(string) string
 		}
 	}
 
+	sock, err := adminSocket(vals, getenv)
+	return s, sock, err
+}
+
+// loadAdminSocket reads only the admin_socket setting, so the approvals stream
+// keeps working when an unrelated setting (the hook's rules, say) is invalid.
+func loadAdminSocket(ctx context.Context, call callFunc, getenv func(string) string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, settingsTimeout)
+	defer cancel()
+	v, err := getValue(ctx, call, "admin_socket")
+	if err != nil {
+		return "", err
+	}
+	return adminSocket(map[string]json.RawMessage{"admin_socket": v}, getenv)
+}
+
+// adminSocket resolves gatekeeper's admin socket path from the admin_socket
+// setting, falling back to $XDG_RUNTIME_DIR/gatekeeper/admin.sock.
+func adminSocket(vals map[string]json.RawMessage, getenv func(string) string) (string, error) {
 	sock, err := stringValue(vals, "admin_socket", "")
 	if err != nil {
-		return s, "", err
+		return "", err
 	}
 	if sock == "" {
 		dir := getenv("XDG_RUNTIME_DIR")
 		if dir == "" {
-			return s, "", errors.New("admin_socket is unset and XDG_RUNTIME_DIR is empty")
+			return "", errors.New("admin_socket is unset and XDG_RUNTIME_DIR is empty")
 		}
 		if !filepath.IsAbs(dir) {
-			return s, "", errors.New("XDG_RUNTIME_DIR must be absolute")
+			return "", errors.New("XDG_RUNTIME_DIR must be absolute")
 		}
 		sock = filepath.Join(dir, "gatekeeper", "admin.sock")
 		if len(sock) >= maxSocketPath {
-			return s, "", fmt.Errorf("admin socket path derived from XDG_RUNTIME_DIR is too long (limit %d bytes); set admin_socket to a shorter path", maxSocketPath-1)
+			return "", fmt.Errorf("admin socket path derived from XDG_RUNTIME_DIR is too long (limit %d bytes); set admin_socket to a shorter path", maxSocketPath-1)
 		}
-		return s, sock, nil
+		return sock, nil
 	}
 	if !filepath.IsAbs(sock) || strings.ContainsRune(sock, 0) {
-		return s, "", errors.New("setting admin_socket must be an absolute path")
+		return "", errors.New("setting admin_socket must be an absolute path")
 	}
 	if len(sock) >= maxSocketPath {
-		return s, "", fmt.Errorf("setting admin_socket is too long (limit %d bytes)", maxSocketPath-1)
+		return "", fmt.Errorf("setting admin_socket is too long (limit %d bytes)", maxSocketPath-1)
 	}
-	return s, sock, nil
+	return sock, nil
 }

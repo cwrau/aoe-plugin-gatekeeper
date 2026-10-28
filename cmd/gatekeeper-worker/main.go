@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/approvals"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/gkclient"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/jsonrpc"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/proxy"
@@ -32,10 +34,27 @@ func newService(conn *jsonrpc.Conn, tokens service.TokenStore, getenv func(strin
 // mcp.cancel notification AoE sends when an agent uses those servers.
 // mcp.session.servers is left unanswered on purpose: AoE treats
 // method-not-found as "serves nothing".
-func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) {
+//
+// It also registers the approval buttons (approval.arm, .disarm, .approve,
+// .deny, .refresh) AoE forwards from the dashboard, and returns the approvals
+// service, which the caller starts with Run: it follows gatekeeper's event
+// stream and keeps the UI in step.
+func wire(ctx context.Context, conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) *approvals.Service {
 	store := tokens.New(conn.Call)
 	conn.Handle("mcp.rewrite", newService(conn, store, getenv, logger).Rewrite)
 	proxy.New(store, func(ctx context.Context) (string, error) { return loadMCPURL(ctx, conn.Call) }).Register(conn)
+
+	svc := approvals.NewService(conn, func(ctx context.Context) (approvals.Gatekeeper, error) {
+		sock, err := loadAdminSocket(ctx, conn.Call, getenv)
+		if err != nil {
+			return nil, err
+		}
+		return approvals.NewGatekeeper(gkclient.New(sock)), nil
+	}, logger)
+	for _, method := range []string{approvals.MethodArm, approvals.MethodDisarm, approvals.MethodApprove, approvals.MethodDeny, approvals.MethodRefresh} {
+		conn.OnNotify(method, func(params json.RawMessage) { svc.Submit(method, params) })
+	}
+	return svc
 }
 
 func main() {
@@ -43,10 +62,12 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slog.SetDefault(logger)
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	conn := jsonrpc.NewConn(os.Stdout)
-	wire(conn, os.Getenv, logger)
+	go wire(ctx, conn, os.Getenv, logger).Run(ctx)
 
-	err := conn.Serve(context.Background(), os.Stdin)
+	err := conn.Serve(ctx, os.Stdin)
 	if err != nil {
 		logger.Error("read stdin", "error", err)
 		os.Exit(1)

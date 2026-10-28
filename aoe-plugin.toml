@@ -5,7 +5,7 @@ api_version = 21
 # api_version is the effective gate: AoE rejects manifests newer than the host
 # supports. aoe_version is enforced at install and update too, but its lower
 # bound is looser than what api_version 21 already requires (mcp.serve needs
-# 21, mcp.rewrite 20).
+# 21, mcp.rewrite 20, the header chip 17, the page 16).
 aoe_version = ">=1.11.0, <2.0.0"
 description = "Routes a sandboxed session's MCP servers through gatekeeper-mcp so credentials stay on the host and tool calls follow its approval policy."
 
@@ -20,7 +20,10 @@ description = "Routes a sandboxed session's MCP servers through gatekeeper-mcp s
 #                  mcp.tools.* calls here and the worker replays them against
 #                  gatekeeper with the session's gatekeeper token. The worker
 #                  never sees AoE's credentials.
-capabilities = ["runtime.worker", "mcp.rewrite", "mcp.serve"]
+# notifications  - a toast when a tool call starts waiting for approval.
+# session.read   - session titles for the toast and the Approvals page (the
+#                  page's own session list and "open session" need it too).
+capabilities = ["runtime.worker", "mcp.rewrite", "mcp.serve", "notifications", "session.read"]
 
 [runtime]
 kind = "command"
@@ -32,6 +35,39 @@ command = [".aoe-build/gatekeeper-worker"]
 # graph or rewrites go.work.sum. The manifest has no env key, hence env(1).
 command = ["env", "GOWORK=off", "go", "build", "-o", ".aoe-build/gatekeeper-worker", "./cmd/gatekeeper-worker"]
 platforms = ["linux", "macos"]
+
+# Approving gatekeeper's waiting tool calls inside AoE. The worker follows
+# gatekeeper's event stream and pushes into these slots; the Approve and Deny
+# buttons call back into the worker.
+#
+# header-start: a chip with the number of approvals waiting (or "approvals
+#   offline" when the stream to gatekeeper is down). Needs api_version 17.
+[[ui]]
+slot = "header-start"
+id = "pending"
+
+# row-badge and pane: the session row shows that this session is waiting; the
+# pane lists its waiting calls with Approve and Deny.
+[[ui]]
+slot = "row-badge"
+id = "approval"
+
+[[ui]]
+slot = "pane"
+id = "approvals"
+
+# page: every waiting call with its full arguments, plus recent decisions. One
+# self-contained file, since the host sandboxes the page and blocks any other
+# load. deep_link lets a toast or a phone link open it on one approval
+# (/plugins/io.cwrau.gatekeeper/approvals?link=<approval id>); a host without
+# deep links ignores the key and opens the page as usual.
+[[ui]]
+slot = "page"
+id = "approvals"
+title = "Approvals"
+icon = "shield-check"
+entry = "pages/approvals.html"
+deep_link = true
 
 [hooks.mcp_rewrite]
 applies_to = "sandbox"

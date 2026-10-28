@@ -1,0 +1,355 @@
+package approvals
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func item(id string) Item {
+	return Item{
+		ID: id, SessionID: "gk1", Label: "aoe:sess-a", Session: "sess-a",
+		Tool: "mcp:ha/ha_restart", Server: "ha", Name: "ha_restart", Arguments: "{\n  \"force\": true\n}",
+		Rule: "mcp_default", Tier: 2,
+		RequestedAt: t0.Add(-time.Minute), ExpiresAt: t0.Add(9 * time.Minute),
+	}
+}
+
+func asJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestHeaderBadgeShowsTheCountAndLinksToThePage(t *testing.T) {
+	got, ok := HeaderBadge(2, false)
+	if !ok {
+		t.Fatal("badge missing")
+	}
+	want := `{"href":"/plugins/io.cwrau.gatekeeper/approvals","icon":"shield-alert","text":"2 pending","tone":"warn","tooltip":"2 gatekeeper approvals are waiting"}`
+	if asJSON(t, got) != want {
+		t.Fatalf("got  %s\nwant %s", asJSON(t, got), want)
+	}
+	one, _ := HeaderBadge(1, false)
+	if one["text"] != "1 pending" || one["tooltip"] != "1 gatekeeper approval is waiting" {
+		t.Fatalf("singular: %v", one)
+	}
+}
+
+func TestHeaderBadgeIsAbsentWhenNothingWaitsAndGatekeeperIsReachable(t *testing.T) {
+	if _, ok := HeaderBadge(0, false); ok {
+		t.Fatal("an empty badge must be removed, not shown")
+	}
+}
+
+func TestHeaderBadgeWarnsWhenTheStreamIsLost(t *testing.T) {
+	got, ok := HeaderBadge(0, true)
+	if !ok || got["tone"] != "danger" || got["text"] != "approvals offline" {
+		t.Fatalf("%v %v", got, ok)
+	}
+	// Offline wins over a stale count: the count may be out of date.
+	got, _ = HeaderBadge(3, true)
+	if got["text"] != "approvals offline" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestSessionBadgeNamesWhatWaits(t *testing.T) {
+	a, b := item("a1"), item("b2")
+	b.Tool = "git_push"
+	one := SessionBadge([]Item{a})
+	if one["text"] != "approval" || one["tone"] != "warn" || !strings.Contains(one["tooltip"].(string), "mcp:ha/ha_restart") {
+		t.Fatalf("%v", one)
+	}
+	two := SessionBadge([]Item{a, b})
+	if two["text"] != "2 approvals" || !strings.Contains(two["tooltip"].(string), "git_push") {
+		t.Fatalf("%v", two)
+	}
+	if two["href"] != PagePath {
+		t.Fatalf("href %v", two["href"])
+	}
+}
+
+func TestSessionBadgeTooltipIsBounded(t *testing.T) {
+	a := item("a1")
+	a.Tool = "mcp:ha/" + strings.Repeat("x", 5000)
+	if got := SessionBadge([]Item{a})["tooltip"].(string); len(got) > 300 {
+		t.Fatalf("tooltip %d bytes", len(got))
+	}
+}
+
+func TestToastNamesSessionAndTool(t *testing.T) {
+	got := Toast(item("a1"), "Refactor billing")
+	want := `{"body":"Refactor billing: mcp:ha/ha_restart","link":{"page":"approvals","value":"a1"},"session_id":"sess-a","title":"Approval needed","tone":"warn"}`
+	if asJSON(t, got) != want {
+		t.Fatalf("got  %s\nwant %s", asJSON(t, got), want)
+	}
+}
+
+func TestToastLinkOnlyCarriesAValueAoEAccepts(t *testing.T) {
+	// AoE rejects a link value outside [A-Za-z0-9._~-]{1,128}; an approval id
+	// that does not fit gets a toast without a link instead of a rejected one.
+	for id, wantLink := range map[string]bool{"a1": true, strings.Repeat("a", 128): true, strings.Repeat("a", 129): false, "": false, "a b": false, "a/b": false} {
+		it := item(id)
+		_, has := Toast(it, "")["link"]
+		if has != wantLink {
+			t.Errorf("id %q: link present %v, want %v", id, has, wantLink)
+		}
+	}
+}
+
+func TestToastFallsBackToTheSessionIDAndOmitsAForeignSession(t *testing.T) {
+	if got := Toast(item("a1"), ""); got["body"] != "sess-a: mcp:ha/ha_restart" {
+		t.Fatalf("%v", got)
+	}
+	foreign := item("a1")
+	foreign.Session, foreign.Label = "", "other-tool"
+	got := Toast(foreign, "")
+	if _, has := got["session_id"]; has || got["body"] != "other-tool: mcp:ha/ha_restart" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func blocksOf(t *testing.T, pane map[string]any) []map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(pane["blocks"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// walk calls f for every block, descending into children.
+func walk(blocks []map[string]any, f func(map[string]any)) {
+	for _, b := range blocks {
+		f(b)
+		if kids, ok := b["children"].([]any); ok {
+			var sub []map[string]any
+			for _, k := range kids {
+				sub = append(sub, k.(map[string]any))
+			}
+			walk(sub, f)
+		}
+	}
+}
+
+func actions(t *testing.T, pane map[string]any) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	walk(blocksOf(t, pane), func(b map[string]any) {
+		if method, ok := b["method"].(string); b["kind"] == "action" && ok {
+			out[method] = b // link-out buttons have no method
+		}
+	})
+	return out
+}
+
+func TestSessionPaneOffersArmAndDenyUntilArmed(t *testing.T) {
+	pane := SessionPane([]Item{item("a1")}, func(string) bool { return false }, t0)
+	if pane["title"] != "Approvals" || pane["default_location"] != "right" {
+		t.Fatalf("%v", pane)
+	}
+	acts := actions(t, pane)
+	if len(acts) != 2 || acts["approval.arm"] == nil || acts["approval.deny"] == nil {
+		t.Fatalf("unarmed actions: %v", acts)
+	}
+	for method, a := range acts {
+		p, _ := a["params"].(map[string]any)
+		if p["id"] != "a1" {
+			t.Errorf("%s: params %v", method, a["params"])
+		}
+	}
+	if acts["approval.deny"]["tone"] != "danger" {
+		t.Errorf("deny must look destructive: %v", acts["approval.deny"])
+	}
+}
+
+func TestSessionPaneAsksForConfirmationOnceArmed(t *testing.T) {
+	pane := SessionPane([]Item{item("a1")}, func(id string) bool { return id == "a1" }, t0)
+	acts := actions(t, pane)
+	if len(acts) != 2 || acts["approval.approve"] == nil || acts["approval.disarm"] == nil {
+		t.Fatalf("armed actions: %v", acts)
+	}
+	if acts["approval.approve"]["variant"] != "primary" {
+		t.Errorf("confirm must stand out: %v", acts["approval.approve"])
+	}
+}
+
+func TestSessionPaneShowsArgumentsInsideAFenceTheyCannotCloseEarly(t *testing.T) {
+	it := item("a1")
+	it.Arguments = "{\"cmd\": \"````\\n```\\nrm\"}"
+	pane := SessionPane([]Item{it}, func(string) bool { return false }, t0)
+	var md string
+	walk(blocksOf(t, pane), func(b map[string]any) {
+		if b["kind"] == "markdown" {
+			md = b["text"].(string)
+		}
+	})
+	if md == "" {
+		t.Fatal("no markdown block with the arguments")
+	}
+	// The opening fence must be longer than the longest backtick run inside, and
+	// the closing fence must match it.
+	open := md[:len(md)-len(strings.TrimLeft(md, "`"))]
+	if len(open) < 5 {
+		t.Fatalf("fence of %d backticks is not longer than the 4-backtick run in the arguments", len(open))
+	}
+	if !strings.HasSuffix(strings.TrimSpace(md), "\n"+open) {
+		t.Fatalf("fence not closed with the same length: %q", md)
+	}
+}
+
+func TestSessionPaneTruncatesLongArgumentsAndPointsToThePage(t *testing.T) {
+	it := item("a1")
+	it.Arguments = strings.Repeat("x", paneArgumentBytes*3)
+	pane := SessionPane([]Item{it}, func(string) bool { return false }, t0)
+	raw := asJSON(t, pane)
+	if strings.Count(raw, "x") > paneArgumentBytes+10 {
+		t.Fatalf("arguments not truncated: %d x", strings.Count(raw, "x"))
+	}
+	if !strings.Contains(raw, "Approvals page") {
+		t.Fatal("a truncated argument list must point to the page with the full text")
+	}
+}
+
+func TestSessionPaneStaysUnderTheHostCap(t *testing.T) {
+	var items []Item
+	for i := range 40 {
+		it := item(fmt.Sprintf("a%d", i))
+		it.Arguments = strings.Repeat("y", maxFactBytes)
+		items = append(items, it)
+	}
+	pane := SessionPane(items, func(string) bool { return false }, t0)
+	if n := len(asJSON(t, pane)); n > payloadBudget {
+		t.Fatalf("pane payload %d bytes, over the %d budget", n, payloadBudget)
+	}
+}
+
+func TestPageStateCarriesPendingAndHistory(t *testing.T) {
+	hist := []Decision{{ID: "z9", Tool: "git_push", Session: "sess-a", Outcome: "approved", Channel: "ext:aoe-ui", At: t0}}
+	st := PageState([]Item{item("a1")}, hist, true, t0)
+	var got struct {
+		Version   int  `json:"version"`
+		Connected bool `json:"connected"`
+		Now       string
+		Pending   []struct {
+			ID, Session, Tool, Server, Name, Arguments, Rule string
+			Tier                                             int
+			RequestedAt                                      string `json:"requestedAt"`
+			ExpiresAt                                        string `json:"expiresAt"`
+		}
+		History []struct{ ID, Outcome, Channel, Tool string }
+	}
+	if err := json.Unmarshal([]byte(asJSON(t, st)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != 1 || !got.Connected || got.Now != t0.Format(time.RFC3339) {
+		t.Fatalf("%+v", got)
+	}
+	if len(got.Pending) != 1 || got.Pending[0].ID != "a1" || got.Pending[0].Session != "sess-a" || got.Pending[0].Name != "ha_restart" || got.Pending[0].ExpiresAt != t0.Add(9*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("%+v", got.Pending)
+	}
+	if len(got.History) != 1 || got.History[0].Outcome != "approved" || got.History[0].Channel != "ext:aoe-ui" {
+		t.Fatalf("%+v", got.History)
+	}
+}
+
+func TestPageStateIsAlwaysUnderTheHostCapAndKeepsTheOldestFirst(t *testing.T) {
+	var items []Item
+	for i := range 30 {
+		it := item(fmt.Sprintf("a%02d", i))
+		it.RequestedAt = t0.Add(time.Duration(i) * time.Second)
+		it.Arguments = strings.Repeat("z", maxFactBytes)
+		items = append(items, it)
+	}
+	st := PageState(items, nil, true, t0)
+	raw := asJSON(t, st)
+	if len(raw) > payloadBudget {
+		t.Fatalf("page state %d bytes, over the %d budget", len(raw), payloadBudget)
+	}
+	var got struct {
+		More    int `json:"more"`
+		Pending []struct {
+			ID        string
+			Truncated bool `json:"truncated"`
+		}
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Pending)+got.More != 30 || got.More == 0 {
+		t.Fatalf("%d shown + %d more, want 30 in all with some left out", len(got.Pending), got.More)
+	}
+	if got.Pending[0].ID != "a00" {
+		t.Fatalf("oldest request must stay first, got %q", got.Pending[0].ID)
+	}
+	trunc := false
+	for _, p := range got.Pending {
+		trunc = trunc || p.Truncated
+	}
+	if !trunc {
+		t.Fatal("squeezing the payload must be visible in truncated")
+	}
+}
+
+func TestPageStateKeepsShortArgumentsWhole(t *testing.T) {
+	st := PageState([]Item{item("a1")}, nil, true, t0)
+	raw := asJSON(t, st)
+	if !strings.Contains(raw, `\"force\": true`) || strings.Contains(raw, `"truncated":true`) {
+		t.Fatalf("%s", raw)
+	}
+}
+
+func TestPageStateReportsAnOfflineStream(t *testing.T) {
+	if raw := asJSON(t, PageState(nil, nil, false, t0)); !strings.Contains(raw, `"connected":false`) {
+		t.Fatalf("%s", raw)
+	}
+}
+
+func TestPageItemIsFlaggedWhenTheStoreCutIt(t *testing.T) {
+	it := item("a1")
+	it.Incomplete = true
+	st := PageState([]Item{it}, nil, true, t0)
+	if len(st.Pending) != 1 || !st.Pending[0].Truncated {
+		t.Fatalf("an item the store already cut must read as truncated on the page: %+v", st.Pending)
+	}
+	whole := PageState([]Item{item("a1")}, nil, true, t0)
+	if whole.Pending[0].Truncated {
+		t.Fatal("a whole item flagged as truncated")
+	}
+}
+
+func TestPageStateNamesTheFlagTruncated(t *testing.T) {
+	raw := asJSON(t, PageState([]Item{item("a1")}, nil, true, t0))
+	if !strings.Contains(raw, `"truncated":false`) || strings.Contains(raw, "rgumentsTruncated") {
+		t.Fatalf("%s", raw)
+	}
+}
+
+func TestSessionPaneOffersNoApproveWhenAFactWasClipped(t *testing.T) {
+	it := item("a1")
+	it.Tool, it.Server, it.Name, it.Arguments = "git_commit", "", "", ""
+	it.Facts = []Fact{{Key: "message", Value: strings.Repeat("m", paneFactRunes+50)}}
+	acts := actions(t, SessionPane([]Item{it}, func(string) bool { return false }, t0))
+	if acts[MethodArm] != nil || acts[MethodApprove] != nil || acts[MethodDeny] == nil {
+		t.Fatalf("a clipped fact must leave only Deny: %v", acts)
+	}
+}
+
+func TestSessionPaneOffersNoApproveForAnIncompleteItem(t *testing.T) {
+	it := item("a1")
+	it.Incomplete = true
+	acts := actions(t, SessionPane([]Item{it}, func(string) bool { return true }, t0))
+	if acts[MethodArm] != nil || acts[MethodApprove] != nil || acts[MethodDeny] == nil {
+		t.Fatalf("an item the store cut must leave only Deny, armed or not: %v", acts)
+	}
+}

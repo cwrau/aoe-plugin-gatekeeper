@@ -104,6 +104,66 @@ hook.
 gatekeeper accepts at most 64 upstream definitions per session (and caps the
 request body size); above that the hook fails.
 
+## Agents
+
+Nothing in the hook or the approval UI depends on which agent a session runs;
+AoE names the agent in the hook request and the plugin ignores it. What differs is
+whether the agent can use the servers AoE hands it:
+
+- **Claude Code** takes MCP servers from AoE, so its sandbox sees gatekeeper's
+  servers and its tier 2 calls show up as approvals.
+- **pi** (through `pi-acp`, checked with 0.0.34) accepts `mcpServers` in
+  `session/new` and then ignores them: it advertises no http or sse and does not
+  wire the servers to pi. A pi session therefore never sees gatekeeper's servers,
+  and no gatekeeper call or approval comes from it through this plugin. The
+  launch still works: the hook runs and fails closed as for any sandboxed agent,
+  gatekeeper registers a session that stays unused until the next launch, and
+  `pi-acp` neither starts the entries nor writes them anywhere (probed with the
+  exact entries this plugin produces and a stub key; without a provider
+  credential `pi-acp` refuses every `session/new`, with or without MCP servers).
+  pi's own MCP route is its MCP adapter configured inside pi; this plugin
+  neither configures nor proxies it.
+
+Known AoE gap for pi: AoE copies pi's `agent/auth.json`, `settings.json`,
+instruction files and the `extensions`, `npm`, `git`, `skills`, `prompts` and
+`themes` directories from the host into a pi sandbox. If pi's MCP adapter keeps
+server definitions or tokens in any of those, they reach the sandbox unproxied,
+like other agents' config files above. On the machine this was checked on there
+is no host pi configuration at all.
+
+## Approving in AoE
+
+A tool call that gatekeeper holds for approval (tier 2) shows up in AoE, next to
+whatever else you use (a phone notification, gatekeeper's approval page, the CLI):
+
+- a header chip with the number waiting (red "approvals offline" if the link to
+  gatekeeper is down),
+- a toast per new approval naming the session and the tool; with an AoE that has
+  page deep links, clicking it opens the Approvals page on that approval
+  (`/plugins/io.cwrau.gatekeeper/approvals?link=<approval id>`, also usable as
+  the link in gatekeeper's phone notification),
+- a chip on the session's row and a pane in the session with its waiting calls,
+- the **Approvals** page: every waiting call with its full arguments, and the
+  recent decisions.
+
+**Deny** is one click and can carry a reason that the agent reads
+(`approval denied: <reason>`). **Approve** asks for a confirmation. An approval
+whose arguments are too long to show in full cannot be approved from AoE, only
+denied; decide it on gatekeeper's own page or CLI. Whoever decides first wins: a
+decision made elsewhere removes the entry here, and one made here shows up in
+gatekeeper's audit log with the channel `ext:aoe-ui`.
+
+It needs a gatekeeper that serves `GET /pending/events` on its admin socket (the
+event stream) and the `notifications` and `session.read` capabilities, which an
+update of this plugin asks you to approve again. The worker follows the stream,
+resumes it after a drop, and shows "approvals offline" until it is back.
+
+Who may decide: anyone logged into the AoE dashboard in read-write mode. The
+buttons are AoE plugin actions, which AoE does not gate with a passphrase step-up
+beyond the dashboard login, so treat the dashboard login as the approval
+credential. A sandboxed agent has no route to those actions: it only holds the
+credential for its own MCP servers.
+
 ## Security model and limits
 
 - Fail-closed holds only while the plugin is ACTIVE: on a hook error (no worker
@@ -163,6 +223,11 @@ request body size); above that the hook fails.
 - A `prefix: false` entry replaces a same-name server like any added entry, so
   the core entry also replaces a user server named `gatekeeper`, which the
   reply drops as well.
+- The approval UI keeps its recent-decisions list in memory (50 entries, lost
+  when the worker restarts), shows session chips and panes only for gatekeeper
+  sessions this plugin registered (`aoe:<id>` labels), and a changed
+  `admin_socket` setting applies at the next reconnect. The TUI shows the panes
+  read-only; the buttons exist in the web dashboard.
 - gatekeeper answers MCP requests as `text/event-stream`; the worker sends
   `Accept: application/json, text/event-stream` and reads either form.
 - The worker sends no `initialize` before `tools/list` and `tools/call`:
