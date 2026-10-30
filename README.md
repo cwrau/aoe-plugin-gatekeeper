@@ -158,16 +158,26 @@ spaces, bidi overrides, control and tag characters) is shown as a visible
 visual and does not block Approve.
 
 Agent text is never trusted as markup. It is split by the lexer of
-[marked](https://github.com/markedjs/marked) (vendored in `pages/vendor`, only
-the lexer is used) and copied into a fixed set of elements with text nodes only:
+[marked](https://github.com/markedjs/marked) (an exact-pinned npm dependency in
+`pages/package.json`, only the lexer is used) and copied into a fixed set of elements with text nodes only:
 raw HTML is shown as literal text, images are not loaded (only their alt text
 and host are shown), and links are not followed (a plugin page is sandboxed
 without popups): they show the host they really go to, flag a label that names
 another site, and `javascript:`, `data:` and relative links are labelled blocked.
 Text too long or too deeply nested to format safely is shown as exact text.
-`pages/approvals.html` is generated: edit `pages/src` and run
-`go run ./pages/genpage`; `go test ./pages` fails when it is stale and runs the
-renderer tests with `node --test` (node is needed to run them).
+`pages/approvals.html` is generated and committed, so installing the plugin needs
+no node. Edit `pages/src` and run `mage pages`: it runs
+`npm ci --ignore-scripts` in `pages/` (marked is the only package, no lifecycle
+scripts, no bundler) and then `go run ./pages/genpage`, which inlines
+`node_modules/marked/lib/marked.umd.js` and marked's licence text into the page.
+`go test ./pages` fails when the page is stale or its inlined marked differs from
+the installed package, checks that `package.json` pins marked exactly and that
+`package-lock.json` holds it with an integrity hash (and nothing else), and runs
+the renderer tests with `node --test` (node is needed to run them).
+
+To update marked: `npm install --prefix pages --save-exact --ignore-scripts
+marked@X.Y.Z`, then `mage pages` and `go test ./pages`, and commit
+`package.json`, `package-lock.json` and `approvals.html` together.
 
 **Deny** is one click and can carry a reason that the agent reads
 (`approval denied: <reason>`). **Approve** asks for a confirmation. An approval

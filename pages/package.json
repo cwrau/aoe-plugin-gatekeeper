@@ -1,0 +1,9 @@
+{
+  "name": "gatekeeper-pages",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Build-time input of the plugin pages: the markdown lexer inlined into approvals.html. Nothing here runs in the plugin.",
+  "dependencies": {
+    "marked": "18.0.14"
+  }
+}

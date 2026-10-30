@@ -25,6 +25,24 @@ func Build() error {
 	return sh.RunWithV(map[string]string{"GOWORK": "off"}, "go", "build", "-o", workerBinary, "./cmd/gatekeeper-worker")
 }
 
+// Pages installs the locked npm dependency of the pages (npm ci, no lifecycle
+// scripts) and regenerates pages/approvals.html from its sources.
+func Pages() error {
+	if err := sh.RunV("npm", "ci", "--prefix", "pages", "--ignore-scripts"); err != nil {
+		return err
+	}
+	return sh.RunV("go", "run", "./pages/genpage")
+}
+
+// pagesDeps installs the npm dependency when it is missing, so Check works on a
+// fresh clone without reinstalling on every run.
+func pagesDeps() error {
+	if _, err := os.Stat(filepath.Join("pages", "node_modules", ".package-lock.json")); err == nil {
+		return nil
+	}
+	return sh.RunV("npm", "ci", "--prefix", "pages", "--ignore-scripts")
+}
+
 // Test runs the full test suite.
 func Test() error { return sh.RunV("go", "test", "./...") }
 
@@ -91,5 +109,5 @@ func E2EReal() error {
 
 // Check runs everything a change should be gated on, cheapest failure first.
 func Check() {
-	mg.SerialDeps(Fmt, Vet, Lint, TestRace, Build)
+	mg.SerialDeps(pagesDeps, Fmt, Vet, Lint, TestRace, Build)
 }

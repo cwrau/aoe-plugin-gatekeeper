@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"regexp"
@@ -43,20 +44,95 @@ func TestPageIsUpToDateWithItsSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rawPage(t) != string(want) {
-		t.Fatal("pages/approvals.html is stale: run `go run ./pages/genpage` (it is generated from pages/src and pages/vendor)")
+		t.Fatal("pages/approvals.html is stale: run `go run ./pages/genpage` (it is generated from pages/src and the marked package in pages/node_modules)")
 	}
 }
 
-func TestVendoredLexerIsTheOneThatIsPinned(t *testing.T) {
-	file, err := os.ReadFile("vendor/marked.umd.js")
+// markedLock reads what the lockfile pins for marked, and checks that
+// package.json asks for exactly that and for nothing else.
+func markedLock(t *testing.T) (version, integrity string) {
+	t.Helper()
+	var pkg struct {
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	var lock struct {
+		Packages map[string]struct {
+			Version   string `json:"version"`
+			Resolved  string `json:"resolved"`
+			Integrity string `json:"integrity"`
+		} `json:"packages"`
+	}
+	for file, into := range map[string]any{"package.json": &pkg, "package-lock.json": &lock} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, into); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+	}
+	if len(pkg.DevDependencies) != 0 || len(pkg.Dependencies) != 1 {
+		t.Fatalf("package.json may depend on marked and nothing else: %v %v", pkg.Dependencies, pkg.DevDependencies)
+	}
+	want := pkg.Dependencies["marked"]
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(want) {
+		t.Fatalf("marked must be pinned to an exact version, not %q", want)
+	}
+	if len(lock.Packages) != 2 { // the root and marked
+		t.Fatalf("the lockfile holds %d packages, want only marked", len(lock.Packages)-1)
+	}
+	m := lock.Packages["node_modules/marked"]
+	if m.Version != want || !strings.HasPrefix(m.Integrity, "sha512-") || !strings.HasPrefix(m.Resolved, "https://registry.npmjs.org/") {
+		t.Fatalf("package-lock.json does not pin marked@%s with an integrity hash: %+v", want, m)
+	}
+	return m.Version, m.Integrity
+}
+
+func installedMarked(t *testing.T, version string) []byte {
+	t.Helper()
+	b, err := os.ReadFile("node_modules/marked/package.json")
+	if err != nil {
+		t.Fatal("marked is not installed: run `mage pages` (npm ci --ignore-scripts in pages/): ", err)
+	}
+	var inst struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(b, &inst) != nil || inst.Version != version {
+		t.Fatalf("installed marked is %q, the lockfile pins %s: run `mage pages`", inst.Version, version)
+	}
+	file, err := os.ReadFile("node_modules/marked/lib/marked.umd.js")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return file
+}
+
+func TestInlinedLexerIsTheInstalledPackageTheLockfilePins(t *testing.T) {
+	version, integrity := markedLock(t)
+	file := installedMarked(t, version)
 	p := rawPage(t)
-	inlined := p[strings.Index(p, VendorBegin):]
-	inlined = inlined[:strings.Index(inlined, VendorEnd)]
+	begin := strings.Index(p, VendorBegin)
+	end := strings.Index(p, VendorEnd)
+	if begin < 0 || end < begin {
+		t.Fatal("the vendored code is not marked in the page")
+	}
+	inlined := p[begin:end]
 	if !strings.Contains(inlined, strings.TrimSpace(string(file))) {
-		t.Fatal("the lexer inlined in the page differs from vendor/marked.umd.js")
+		t.Fatal("the lexer inlined in the page differs from node_modules/marked/lib/marked.umd.js")
+	}
+	if !strings.HasPrefix(inlined, VendorBegin+"marked@"+version+" "+integrity+" ") {
+		t.Fatalf("the page does not name marked@%s with the lockfile's integrity", version)
+	}
+	licence, err := os.ReadFile("node_modules/marked/LICENSE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(inlined, "Permission is hereby granted, free of charge") || !strings.Contains(strings.Join(strings.Fields(inlined), " "), strings.Join(strings.Fields(string(licence)), " ")) {
+		t.Fatal("the page does not carry marked's licence text")
+	}
+	if _, err := os.Stat("vendor"); err == nil {
+		t.Fatal("pages/vendor must be gone: marked comes from the npm dependency")
 	}
 	// The page uses the lexer only: marked.parse would build an HTML string.
 	for _, bad := range []string{"marked.parse", "marked(", "parseInline", "marked.use", "marked.setOptions"} {

@@ -4,7 +4,7 @@
 // what these tests pin is what can ever reach the DOM.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { lexer } = require("../vendor/marked.umd.js");
+const { lexer } = require("marked");
 const SafeMd = require("./render.js");
 
 const parse = (text) => SafeMd.parse(text, lexer);
