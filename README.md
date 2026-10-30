@@ -146,6 +146,29 @@ whatever else you use (a phone notification, gatekeeper's approval page, the CLI
 - the **Approvals** page: every waiting call with its full arguments, and the
   recent decisions.
 
+The page shows each call as a card: a one-line plain summary ("Open PR feature
+→ main (origin): title"), chips for tier, rule and flags, the time left, and sections.
+A long PR description, a commit message or a body field of an MCP call's
+arguments gets a section of its own, rendered as Markdown (headings, lists, task
+lists, tables, quotes, code fences with line numbers, diffs coloured); the exact
+arguments stay available as JSON. Every section has a **Raw** view with the
+exact text, and any invisible or direction-changing character (zero-width
+spaces, bidi overrides, control and tag characters) is shown as a visible
+`⟦U+202E⟧` marker, in both views. Long parts start folded; folding is only
+visual and does not block Approve.
+
+Agent text is never trusted as markup. It is split by the lexer of
+[marked](https://github.com/markedjs/marked) (vendored in `pages/vendor`, only
+the lexer is used) and copied into a fixed set of elements with text nodes only:
+raw HTML is shown as literal text, images are not loaded (only their alt text
+and host are shown), and links are not followed (a plugin page is sandboxed
+without popups): they show the host they really go to, flag a label that names
+another site, and `javascript:`, `data:` and relative links are labelled blocked.
+Text too long or too deeply nested to format safely is shown as exact text.
+`pages/approvals.html` is generated: edit `pages/src` and run
+`go run ./pages/genpage`; `go test ./pages` fails when it is stale and runs the
+renderer tests with `node --test` (node is needed to run them).
+
 **Deny** is one click and can carry a reason that the agent reads
 (`approval denied: <reason>`). **Approve** asks for a confirmation. An approval
 whose arguments are too long to show in full cannot be approved from AoE, only

@@ -94,7 +94,7 @@ func startHostSim(t *testing.T, values map[string]string) *hostSim {
 	conn := jsonrpc.NewConn(workerOutW)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx, cancel := context.WithCancel(context.Background())
-	svc := wire(ctx, conn, func(string) string { return "" }, logger)
+	svc := wire(conn, func(string) string { return "" }, logger)
 	svc.After = func(time.Duration) <-chan time.Time { // reconnect at once
 		c := make(chan time.Time, 1)
 		c <- time.Now()
@@ -199,7 +199,7 @@ func TestWorkerFollowsGatekeeperAndPushesTheApprovalSurfaces(t *testing.T) {
 	}
 	h.await(t, "the page state", slotPush("page"))
 	toast := h.await(t, "the toast", func(c hostCall) bool { return c.Method == "ui.notify" })
-	if toast.Params["body"] != "Refactor billing: mcp:ha/ha_restart" {
+	if toast.Params["body"] != "Refactor billing: ha · ha_restart" {
 		t.Fatalf("%+v", toast)
 	}
 }

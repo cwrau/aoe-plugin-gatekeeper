@@ -1,7 +1,9 @@
 <!doctype html>
+<!-- GENERATED from pages/src by `go run ./pages/genpage`. Edit the sources, not this file. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Approvals</title>
 <style>
   :root {
@@ -16,66 +18,646 @@
     --danger: var(--color-status-error-text, #f0707a);
     --warn: var(--color-status-warning, #e6b450);
     --info: var(--color-brand-500, #6f9cf0);
+    --code: color-mix(in srgb, var(--bg) 75%, black);
+    --radius: 10px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: var(--color-surface-900, #f5f6fa);
+      --panel: var(--color-surface-850, #ffffff);
+      --card: var(--color-surface-800, #f0f1f7);
+      --line: var(--color-surface-700, #d7d9e6);
+      --text: var(--color-text-primary, #1c1d29);
+      --muted: var(--color-text-muted, #5d6076);
+      --success: var(--color-status-running, #1f8f4e);
+      --danger: var(--color-status-error-text, #c43643);
+      --warn: var(--color-status-warning, #a96c00);
+      --info: var(--color-brand-500, #2c5fd0);
+      --code: color-mix(in srgb, var(--bg) 85%, #8890b0);
+    }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; min-height: 100%; }
-  body { background: var(--bg); color: var(--text); font: 13px/1.45 system-ui, sans-serif; }
-  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 14px; margin: 0; font-weight: 600; }
-  header .meta { color: var(--muted); font-size: 12px; margin-left: auto; }
-  main { max-width: 980px; margin: 0 auto; padding: 14px 16px 40px; }
-  h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 8px; }
-  #notice { margin: 12px auto 0; max-width: 980px; padding: 0 16px; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  :focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  header.top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 2; }
+  header.top h1 { font-size: 15px; margin: 0; font-weight: 650; }
+  .grow { flex: 1; }
+  #status { flex: none; white-space: nowrap; }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  main { max-width: 900px; margin: 0 auto; padding: 16px 16px 60px; }
+  h2.group { font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 22px 0 8px; display: flex; gap: 8px; align-items: center; }
+  h2.group .count { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; font-size: 11px; color: var(--text); }
+  #notice { margin: 12px auto 0; max-width: 900px; padding: 0 16px; display: grid; gap: 8px; }
   .banner { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--muted); }
   .banner.danger { border-color: var(--danger); color: var(--danger); }
   .banner.warn { border-color: var(--warn); color: var(--warn); }
+  .banner.info { border-color: var(--info); color: var(--info); }
   .empty { color: var(--muted); padding: 10px 2px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 14px; overflow: hidden; }
   .card.focus { border-color: var(--info); box-shadow: 0 0 0 1px var(--info); }
+  .card > .head { padding: 14px 16px 10px; }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .tool { font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
-  .chip { display: inline-block; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; color: var(--muted); }
+  .row.args { margin-top: 6px; }
+  .tool { font: 650 13px var(--mono); padding: 2px 8px; border-radius: 6px; background: var(--card); border: 1px solid var(--line); word-break: break-all; }
+  .summary { font-size: 16px; font-weight: 600; margin: 8px 0 4px; line-height: 1.35; word-break: break-word; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 11.5px; color: var(--muted); word-break: break-word; }
   .chip.success { color: var(--success); border-color: var(--success); }
   .chip.danger { color: var(--danger); border-color: var(--danger); }
   .chip.warn { color: var(--warn); border-color: var(--warn); }
   .chip.info { color: var(--info); border-color: var(--info); }
-  .meta-line { color: var(--muted); font-size: 12px; margin-top: 4px; }
-  .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin: 10px 0 3px; }
-  pre.args { margin: 0; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px;
-    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
-  .fact { display: flex; gap: 8px; font-size: 12px; }
-  .fact .k { color: var(--muted); min-width: 90px; }
-  .fact .v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-word; }
-  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-  button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
-  button:hover:not(:disabled) { border-color: var(--info); }
-  button:disabled { opacity: .5; cursor: default; }
-  button.primary { background: var(--info); color: #101018; border-color: var(--info); font-weight: 600; }
-  button.danger { color: var(--danger); border-color: var(--danger); }
-  button.link { background: none; border: none; padding: 0; color: var(--info); text-decoration: underline; }
-  input.reason { flex: 1 1 220px; min-width: 160px; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; }
-  .err { color: var(--danger); font-size: 12px; }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--muted); font-weight: 600; }
-  tr.focus td { background: var(--card); }
-  td.tool { font-weight: 400; }
+  button.link { color: var(--info); background: none; border: 0; padding: 0; font: inherit; text-decoration: underline; cursor: pointer; }
+  .expiry { height: 4px; background: var(--card); border-radius: 4px; margin: 10px 0 2px; overflow: hidden; }
+  .expiry > i { display: block; height: 100%; background: var(--warn); }
+
+  .sections { border-top: 1px solid var(--line); }
+  .sec { border-bottom: 1px solid var(--line); }
+  .sec > .sh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; background: color-mix(in srgb, var(--card) 55%, transparent); }
+  .sec > .sh .label { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; margin-left: auto; }
+  .seg button { background: transparent; border: 0; color: var(--muted); padding: 2px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--card); color: var(--text); font-weight: 600; }
+  .iconbtn { background: transparent; border: 1px solid var(--line); color: var(--muted); border-radius: 7px; padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+  .iconbtn:hover { color: var(--text); border-color: var(--info); }
+  .body { padding: 12px 16px; }
+  .clip { max-height: 190px; overflow: hidden; position: relative; }
+  .clip::after { content: ""; position: absolute; inset: auto 0 0 0; height: 56px; background: linear-gradient(transparent, var(--panel)); pointer-events: none; }
+  .showall { display: block; width: 100%; margin: 0; padding: 7px; border: 0; border-top: 1px dashed var(--line); background: var(--card); color: var(--info); font: inherit; font-size: 12.5px; cursor: pointer; }
+  .note { margin: 0; padding: 7px 16px; font-size: 12.5px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
+  .note.danger { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+
+  .md { word-break: break-word; }
+  .md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+  .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { line-height: 1.25; margin: 16px 0 6px; font-weight: 650; }
+  .md h1 { font-size: 17px; border-bottom: 1px solid var(--line); padding-bottom: 4px; } .md h2 { font-size: 15.5px; } .md h3, .md h4, .md h5, .md h6 { font-size: 14px; }
+  .md p { margin: 8px 0; }
+  .md ul, .md ol { margin: 8px 0; padding-left: 22px; } .md li { margin: 2px 0; }
+  .md li > p { margin: 2px 0; }
+  .md li.task { list-style: none; margin-left: -20px; } .md li.task input { margin-right: 6px; vertical-align: middle; } .md li.task > p { display: inline; }
+  .md blockquote { margin: 8px 0; padding: 2px 12px; border-left: 3px solid var(--line); color: var(--muted); }
+  .md code { font: 12.5px var(--mono); background: var(--card); padding: 1px 5px; border-radius: 5px; }
+  .md pre { margin: 10px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--code); overflow: hidden; }
+  .md pre .ph { display: flex; align-items: center; justify-content: space-between; padding: 3px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--card) 60%, transparent); }
+  .md pre code { display: block; padding: 8px 12px; background: none; overflow-x: auto; white-space: pre; line-height: 1.45; }
+  .tablewrap { overflow-x: auto; max-width: 100%; margin: 10px 0; }
+  .md table { border-collapse: collapse; }
+  .md th, .md td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; } .md th { background: var(--card); }
+  .md hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
+  .lnk { color: var(--info); }
+  .lnk > button { color: inherit; background: none; border: 0; padding: 0; font: inherit; text-decoration: underline dotted; cursor: pointer; }
+  .lnk .host { font-size: 11px; color: var(--muted); margin-left: 4px; }
+  .lnk .full { display: block; font: 12px var(--mono); color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; margin: 3px 0; word-break: break-all; }
+  .lnk.bad { color: var(--danger); } .lnk.bad .host { color: var(--danger); font-weight: 650; }
+  .img { display: inline-flex; gap: 4px; align-items: center; padding: 0 7px; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); font-size: 12px; }
+  .rawhtml { font: 12.5px var(--mono); background: color-mix(in srgb, var(--warn) 14%, transparent); border: 1px dashed var(--warn); border-radius: 5px; padding: 0 4px; color: var(--warn); white-space: pre-wrap; }
+  div.rawhtml { display: block; padding: 4px 8px; margin: 8px 0; }
+  .d-add { background: color-mix(in srgb, var(--success) 18%, transparent); } .d-del { background: color-mix(in srgb, var(--danger) 18%, transparent); } .d-hunk { color: var(--info); } .d-meta { color: var(--muted); }
+  .line { display: block; padding: 0 12px; white-space: pre; } .ln { display: inline-block; min-width: 28px; color: var(--muted); user-select: none; text-align: right; margin-right: 10px; opacity: .7; }
+  pre.plain { margin: 0; padding: 10px 12px; background: var(--code); border: 1px solid var(--line); border-radius: 8px; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
+  pre.plain .line { padding: 0; white-space: pre-wrap; }
+  .mark { background: color-mix(in srgb, var(--danger) 25%, transparent); color: var(--danger); border-radius: 4px; padding: 0 3px; font: 650 .9em var(--mono); }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; margin: 0; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; font-family: var(--mono); word-break: break-word; }
+  .kv dd.long { max-height: 4.5em; overflow: hidden; }
+  .jk { color: var(--info); } .js { color: var(--success); } .jn { color: var(--warn); } .jl { color: var(--warn); }
+
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); }
+  button.btn { font: inherit; font-weight: 600; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; min-height: 38px; }
+  button.btn:hover:not(:disabled) { border-color: var(--info); }
+  button.btn.primary { background: var(--info); border-color: var(--info); color: #0e1018; }
+  button.btn.danger { color: var(--danger); border-color: var(--danger); background: transparent; }
+  button.btn:disabled { opacity: .45; cursor: not-allowed; }
+  input.reason { flex: 1 1 200px; min-width: 140px; min-height: 38px; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font: inherit; }
+  .err { color: var(--danger); font-size: 12.5px; }
+  table.hist { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.hist th, table.hist td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table.hist th { color: var(--muted); font-weight: 600; }
+  table.hist tr.focus td { background: var(--card); }
+  table.hist td.mono { font-family: var(--mono); word-break: break-all; }
+  table.hist .chip { white-space: nowrap; }
+  .histcard { padding: 6px 10px; overflow-x: auto; }
+  @media (max-width: 640px) {
+    main { padding: 10px 10px 40px; } .card > .head { padding: 12px; } .sec > .sh, .body, .actions { padding-left: 12px; padding-right: 12px; }
+    .summary { font-size: 15px; }
+    .actions { position: sticky; bottom: 0; box-shadow: 0 -8px 16px rgba(0,0,0,.25); z-index: 1; }
+    table.hist .hide-sm { display: none; }
+  }
 </style>
 </head>
 <body>
-<header>
+<header class="top">
   <h1>Gatekeeper approvals</h1>
   <span id="status" class="chip"></span>
-  <span id="meta" class="meta"></span>
+  <span class="grow"></span>
+  <span id="meta" class="sub"></span>
 </header>
 <div id="notice"></div>
 <main>
-  <h2>Waiting for you <span id="count"></span></h2>
+  <h2 class="group">Waiting for you <span id="count" class="count" hidden></span></h2>
   <div id="cards"></div>
   <div id="more"></div>
-  <h2>Recent decisions</h2>
+  <h2 class="group">Recent decisions</h2>
   <div id="history"></div>
 </main>
+<script>
+/* vendor:begin marked.umd.js sha256:21568877a938d2c4e7d74e27f18e60da96bb73a68809610ca39216e1efebae62 */
+/**
+ * marked v18.0.14 - a markdown parser
+ * Copyright (c) 2018-2026, MarkedJS. (MIT License)
+ * Copyright (c) 2011-2018, Christopher Jeffrey. (MIT License)
+ * https://github.com/markedjs/marked
+ */
+
+/**
+ * DO NOT EDIT THIS FILE
+ * The code in this file is generated from files in ./src/
+ */
+(function(g,f){if(typeof exports=="object"&&typeof module<"u"){module.exports=f()}else if("function"==typeof define && define.amd){define("marked",f)}else {g["marked"]=f()}}(typeof globalThis < "u" ? globalThis : typeof self < "u" ? self : this,function(){var exports={};var __exports=exports;var module={exports};
+"use strict";var W=Object.defineProperty;var Le=Object.getOwnPropertyDescriptor;var ze=Object.getOwnPropertyNames;var Ae=Object.prototype.hasOwnProperty;var Ee=(l,e)=>{for(var t in e)W(l,t,{get:e[t],enumerable:!0})},Me=(l,e,t,n)=>{if(e&&typeof e=="object"||typeof e=="function")for(let s of ze(e))!Ae.call(l,s)&&s!==t&&W(l,s,{get:()=>e[s],enumerable:!(n=Le(e,s))||n.enumerable});return l};var Ie=l=>Me(W({},"__esModule",{value:!0}),l);var Zt={};Ee(Zt,{Hooks:()=>_,Lexer:()=>b,Marked:()=>v,Parser:()=>R,Renderer:()=>S,TextRenderer:()=>$,Tokenizer:()=>P,defaults:()=>O,getDefaults:()=>A,lexer:()=>vt,marked:()=>k,options:()=>Mt,parse:()=>Dt,parseInline:()=>Bt,parser:()=>qt,setOptions:()=>It,use:()=>Pe,walkTokens:()=>Ct});module.exports=Ie(Zt);function A(){return{async:!1,breaks:!1,extensions:null,gfm:!0,hooks:null,pedantic:!1,renderer:null,silent:!1,tokenizer:null,walkTokens:null}}var O=A();function X(l){O=l}var E={exec:()=>null};function C(l){let e=[];return t=>{let n=Math.max(0,Math.min(3,t-1)),s=e[n];return s||(s=l(n),e[n]=s),s}}function h(l,e=""){let t=typeof l=="string"?l:l.source,n={replace:(s,r)=>{let o=typeof r=="string"?r:r.source;return o=o.replace(x.caret,"$1"),t=t.replace(s,o),n},getRegex:()=>new RegExp(t,e)};return n}var Ce=((l="")=>{try{return!!new RegExp("(?<=1)(?<!1)"+l)}catch{return!1}})(),x={codeRemoveIndent:/^(?: {0,3}\t| {1,4})/gm,outputLinkReplace:/\\([\[\]])/g,indentCodeCompensation:/^(\s+)(?:```)/,beginningSpace:/^\s+/,endingHash:/#$/,startingSpaceChar:/^ /,endingSpaceChar:/ $/,endingSpaceTabChar:/[ \t]$/,nonSpaceChar:/[^ ]/,newLineCharGlobal:/\n/g,tabCharGlobal:/\t/g,leadingSpaceTab:/^[ \t]+/,multipleSpaceGlobal:/\s+/g,blankLine:/^[ \t]*$/,doubleBlankLine:/\n[ \t]*\n[ \t]*$/,blockquoteStart:/^ {0,3}>/,blockquoteSetextReplace:/\n {0,3}((?:=+|-+) *)(?=\n|$)/g,blockquoteSetextReplace2:/^ {0,3}>[ \t]?/gm,listReplaceNesting:/^ {1,4}(?=( {4})*[^ ])/g,listIsTask:/^\[[ xX]\] +\S/,listReplaceTask:/^\[[ xX]\] +/,listTaskCheckbox:/\[[ xX]\]/,anyLine:/\n.*\n/,hrefBrackets:/^<(.*)>$/,tableDelimiter:/[:|]/,tableAlignChars:/^\||\| *$/g,tableRowBlankLine:/\n[ \t]*$/,tableAlignRight:/^ *-+: *$/,tableAlignCenter:/^ *:-+: *$/,tableAlignLeft:/^ *:-+ *$/,startATag:/^<a /i,endATag:/^<\/a>/i,startPreScriptTag:/^<(pre|code|kbd|script)(\s|>)/i,endPreScriptTag:/^<\/(pre|code|kbd|script)(\s|>)/i,startAngleBracket:/^</,endAngleBracket:/>$/,pedanticHrefTitle:/^([^'"]*[^\s])\s+(['"])(.*)\2/,unicodeAlphaNumeric:/[\p{L}\p{N}]/u,numericCharacterReference:/&#(?:(\d{1,7})|[Xx]([A-Fa-f0-9]{1,6}));/g,escapeTest:/[&<>"']/,escapeReplace:/[&<>"']/g,escapeTestNoEncode:/[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/,escapeReplaceNoEncode:/[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g,caret:/(^|[^\[])\^/g,percentDecode:/%25/g,findPipe:/\|/g,splitPipe:/ \|/,slashPipe:/\\\|/g,carriageReturn:/\r\n|\r/g,spaceLine:/^ +$/gm,notSpaceStart:/^\S*/,endingNewline:/\n$/,listItemRegex:l=>new RegExp(`^( {0,3}${l})((?:[	 ][^\\n]*)?(?:\\n|$))`),nextBulletRegex:C(l=>new RegExp(`^ {0,${l}}(?:[*+-]|\\d{1,9}[.)])((?:[ 	][^\\n]*)?(?:\\n|$))`)),hrRegex:C(l=>new RegExp(`^ {0,${l}}((?:-[ 	]*){3,}|(?:_[ 	]*){3,}|(?:\\*[ 	]*){3,})(?:\\n+|$)`)),fencesBeginRegex:C(l=>new RegExp(`^ {0,${l}}(?:\`\`\`|~~~)`)),headingBeginRegex:C(l=>new RegExp(`^ {0,${l}}#`)),htmlBeginRegex:C(l=>new RegExp(`^ {0,${l}}(?:</?(?:${Q})(?: +|$|/?>)|<(?:script|pre|style|textarea|!--))`,"i")),blockquoteBeginRegex:C(l=>new RegExp(`^ {0,${l}}>`))},Be=/^(?:[ \t]*(?:\n|$))+/,De=/^((?: {4}| {0,3}\t)[^\n]+(?:\n(?:[ \t]*(?:\n|$))*)?)+/,qe=/^ {0,3}(`{3,}(?=[^`\n]*(?:\n|$))|~{3,})([^\n]*)(?:\n|$)(?:|([\s\S]*?)(?:\n|$))(?: {0,3}\1[~`]* *(?=\n|$)|$)/,N=/^ {0,3}((?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n+|$)/,ve=/^ {0,3}(#{1,6})(?=\s|$)(.*)(?:\n+|$)/,V=/ {0,3}(?:[*+-]|\d{1,9}[.)])/,he=/^(?!bull |blockCode|fences|blockquote|heading|html|table)((?:.|\n(?!\s*?\n|bull |fences|blockquote|heading|hr|html|table))+?)\n {0,3}(=+|-+) *(?:\n+|$)/,de=h(he).replace(/bull/g,V).replace(/blockCode/g,/(?: {4}| {0,3}\t)/).replace(/fences/g,/ {0,3}(?:`{3,}|~{3,})/).replace(/blockquote/g,/ {0,3}>/).replace(/heading/g,/ {0,3}#{1,6}(?:\s|$)/).replace(/hr/g,/ {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n+|$)/).replace(/html/g,/ {0,3}<[^\n>]+>\n/).replace(/\|table/g,"").getRegex(),Ze=h(he).replace(/bull/g,V).replace(/blockCode/g,/(?: {4}| {0,3}\t)/).replace(/fences/g,/ {0,3}(?:`{3,}|~{3,})/).replace(/blockquote/g,/ {0,3}>/).replace(/heading/g,/ {0,3}#{1,6}(?:\s|$)/).replace(/hr/g,/ {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n+|$)/).replace(/html/g,/ {0,3}<[^\n>]+>\n/).replace(/table/g,/ {0,3}\|?(?:[:\- ]*\|)+[\:\- ]*\n/).getRegex(),Y=/^([^\n]+(?:\n(?!hr|heading|lheading|blockquote|fences|list|html|table|[ \t]+\n)[^\n]+)*)/,He=/^[^\n]+/,ee=/(?!\s*\])(?:\\[\s\S]|[^\[\]\\])+/,Ge=h(/^ {0,3}\[(label)\]: *(?:\n[ \t]*)?([^<\s][^\s]*|<.*?>)(?:(?: +(?:\n[ \t]*)?| *\n[ \t]*)(title))? *(?:\n+|$)/).replace("label",ee).replace("title",/(?:"(?:\\"?|[^"\\])*"|'[^'\n]*(?:\n[^'\n]+)*\n?'|\([^()]*\))/).getRegex(),Ne=h(/^(bull)([ \t][^\n]*?)?(?:\n|$)/).replace(/bull/g,V).getRegex(),Q="address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul",te=/<!--(?:-?>|[\s\S]*?(?:-->|$))/,Qe=h("^ {0,3}(?:<(script|pre|style|textarea)[\\s>][\\s\\S]*?(?:</\\1>[^\\n]*\\n*|$)|comment[^\\n]*(\\n+|$)|<\\?[\\s\\S]*?(?:\\?>[^\\n]*\\n*|$)|<![A-Z][\\s\\S]*?(?:>[^\\n]*\\n*|$)|<!\\[CDATA\\[[\\s\\S]*?(?:\\]\\]>[^\\n]*\\n*|$)|</?(tag)(?: +|\\n|/?>)[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$)|<(?!script|pre|style|textarea)([a-z][a-z0-9-]*)(?:attribute)*? */?>(?=[ \\t]*(?:\\n|$))[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$)|</(?!script|pre|style|textarea)[a-z][a-z0-9-]*\\s*>(?=[ \\t]*(?:\\n|$))[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$))","i").replace("comment",te).replace("tag",Q).replace("attribute",/ +[a-zA-Z:_][\w.:-]*(?: *= *"[^"\n]*"| *= *'[^'\n]*'| *= *[^\s"'=<>`]+)?/).getRegex(),ke=l=>h(Y).replace("hr",N).replace("heading"," {0,3}#{1,6}(?:\\s|$)").replace("|lheading","").replace("|table","").replace("blockquote"," {0,3}>").replace("fences"," {0,3}(?:`{3,}(?=[^`\\n]*(?:\\n|$))|~~~)[^\\n]*(?:\\n|$)").replace("list",l).replace("html","</?(?:tag)(?: +|\\n|/?>)|<(?:script|pre|style|textarea|!--)").replace("tag",Q).getRegex(),je=ke(/ {0,3}(?:[*+-]|1[.)])[ \t]+[^ \t\n]/),Fe=ke(/ {0,3}(?:[*+-]|\d{1,9}[.)])(?:[ \t]|\n|$)/),Ue=h(/^( {0,3}> ?(paragraph|[^\n]*)(?:\n|$))+/).replace("paragraph",Fe).getRegex(),ne={blockquote:Ue,code:De,def:Ge,fences:qe,heading:ve,hr:N,html:Qe,lheading:de,list:Ne,newline:Be,paragraph:je,table:E,text:He},ue=h("^ *([^\\n ].*)\\n {0,3}((?:\\| *)?:?-+:? *(?:\\| *:?-+:? *)*(?:\\| *)?)(?:\\n((?:(?! *\\n|hr|heading|blockquote|code|fences|list|html).*(?:\\n|$))*)\\n*|$)").replace("hr",N).replace("heading"," {0,3}#{1,6}(?:\\s|$)").replace("blockquote"," {0,3}>").replace("code","(?: {4}| {0,3}	)[^\\n]").replace("fences"," {0,3}(?:`{3,}(?=[^`\\n]*(?:\\n|$))|~~~)[^\\n]*(?:\\n|$)").replace("list"," {0,3}(?:[*+-]|1[.)])[ \\t]").replace("html","</?(?:tag)(?: +|\\n|/?>)|<(?:script|pre|style|textarea|!--)").replace("tag",Q).getRegex(),Ke={...ne,lheading:Ze,table:ue,paragraph:h(Y).replace("hr",N).replace("heading"," {0,3}#{1,6}(?:\\s|$)").replace("|lheading","").replace("table",ue).replace("blockquote"," {0,3}>").replace("fences"," {0,3}(?:`{3,}(?=[^`\\n]*(?:\\n|$))|~~~)[^\\n]*(?:\\n|$)").replace("list"," {0,3}(?:[*+-]|1[.)])[ \\t]+[^ \\t\\n]").replace("html","</?(?:tag)(?: +|\\n|/?>)|<(?:script|pre|style|textarea|!--)").replace("tag",Q).getRegex()},We={...ne,html:h(`^ *(?:comment *(?:\\n|\\s*$)|<(tag)[\\s\\S]+?</\\1> *(?:\\n{2,}|\\s*$)|<tag(?:"[^"]*"|'[^']*'|\\s[^'"/>\\s]*)*?/?> *(?:\\n{2,}|\\s*$))`).replace("comment",te).replace(/tag/g,"(?!(?:a|em|strong|small|s|cite|q|dfn|abbr|data|time|code|var|samp|kbd|sub|sup|i|b|u|mark|ruby|rt|rp|bdi|bdo|span|br|wbr|ins|del|img)\\b)\\w+(?!:|[^\\w\\s@]*@)\\b").getRegex(),def:/^ *\[([^\]]+)\]: *<?([^\s>]+)>?(?: +(["(][^\n]+[")]))? *(?:\n+|$)/,heading:/^(#{1,6})(.*)(?:\n+|$)/,fences:E,lheading:/^(.+?)\n {0,3}(=+|-+) *(?:\n+|$)/,paragraph:h(Y).replace("hr",N).replace("heading",` *#{1,6} *[^
+]`).replace("lheading",de).replace("|table","").replace("blockquote"," {0,3}>").replace("|fences","").replace("|list","").replace("|html","").replace("|tag","").getRegex()},Xe=/^\\([!"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~])/,Je=/^(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/,ge=/^( {2,}|\\)\n(?!\s*$)[ \t]*/,Ve=/^(`+|[^`])(?:(?= {2,}\n)|[\s\S]*?(?:(?=[\\<!\[`*_]|\b_|$)|[^ ](?= {2,}\n)))/,L=/[\p{P}\p{S}]/u,B=/[\s\p{P}\p{S}]/u,j=/[^\s\p{P}\p{S}]/u,Ye=h(/^((?![*_])punctSpace)/,"u").replace(/punctSpace/g,B).getRegex(),et=/[\p{Pi}\p{Ps}"']/u,fe=/(?!~)[\p{P}\p{S}]/u,tt=/(?!~)[\s\p{P}\p{S}]/u,nt=/(?:[^\s\p{P}\p{S}]|~)/u,rt=h(/link|precode-code|html/,"g").replace("link",/\[(?:[^\[\]`]|(?<a>`+)[^`]+\k<a>(?!`))*?\]\((?:\\[\s\S]|[^\\\(\)]|\((?:\\[\s\S]|[^\\\(\)])*\))*\)/).replace("precode-",Ce?"(?<!`)()":"(^^|[^`])").replace("code",/(?<b>`+)[^`]+\k<b>(?!`)/).replace("html",/<(?! )[^<>]*?>/).getRegex(),me=/^(?:\*+(?:((?!\*)punct)|([^\s*]))?)|^_+(?:((?!_)punct)|([^\s_]))?/,st=h(me,"u").replace(/punct/g,L).getRegex(),it=h(me,"u").replace(/punct/g,fe).getRegex(),ot=/^(?:\*+(?:((?!\*)(?!openQuote)punct)|([^\s*]))?)|^_+(?:((?!_)(?!openQuote)punct)|([^\s_]))?/,at=h(ot,"u").replace(/openQuote/g,et).replace(/punct/g,L).getRegex(),xe="^[^_*]*?__[^_*]*?\\*[^_*]*?(?=__)|[^*]+(?=[^*])|(?!\\*)punct(\\*+)(?=[\\s]|$)|notPunctSpace(\\*+)(?!\\*)(?=punctSpace|$)|(?!\\*)punctSpace(\\*+)(?=notPunctSpace)|[\\s](\\*+)(?!\\*)(?=punct)|(?!\\*)punct(\\*+)(?!\\*)(?=punct)|notPunctSpace(\\*+)(?=notPunctSpace)",lt=h(xe,"gu").replace(/notPunctSpace/g,j).replace(/punctSpace/g,B).replace(/punct/g,L).getRegex(),ut=h(xe,"gu").replace(/notPunctSpace/g,nt).replace(/punctSpace/g,tt).replace(/punct/g,fe).getRegex(),pt="^[^_*]*?__[^_*]*?\\*[^_*]*?(?=__)|[^*]+(?=[^*])|(?!\\*)punct(\\*+)(?=[\\s]|$)|notPunctSpace(\\*+)(?!\\*)(?=punctSpace|$)|(?!\\*)[\\s](\\*+)(?=notPunctSpace)|[\\s](\\*+)(?!\\*)(?=punct)|(?!\\*)punct(\\*+)(?!\\*)(?=punct)|(?:(?!\\*)punct|notPunctSpace)(\\*+)(?!\\*)(?=notPunctSpace)",ct=h(pt,"gu").replace(/notPunctSpace/g,j).replace(/punctSpace/g,B).replace(/punct/g,L).getRegex(),ht=h("^[^_*]*?\\*\\*[^_*]*?_[^_*]*?(?=\\*\\*)|[^_]+(?=[^_])|(?!_)punct(_+)(?=[\\s]|$)|notPunctSpace(_+)(?!_)(?=punctSpace|$)|(?!_)punctSpace(_+)(?=notPunctSpace)|[\\s](_+)(?!_)(?=punct)|(?!_)punct(_+)(?!_)(?=punct)","gu").replace(/notPunctSpace/g,j).replace(/punctSpace/g,B).replace(/punct/g,L).getRegex(),dt="^[^_*]*?\\*\\*[^_*]*?_[^_*]*?(?=\\*\\*)|[^_]+(?=[^_])|(?!_)punct(_+)(?=[\\s]|$)|notPunctSpace(_+)(?!_)(?=punctSpace|$)|(?!_)[\\s](_+)(?=notPunctSpace)|[\\s](_+)(?!_)(?=punct)|(?!_)punct(_+)(?!_)(?=punct)|(?:(?!_)punct|notPunctSpace)(_+)(?!_)(?=notPunctSpace)",kt=h(dt,"gu").replace(/notPunctSpace/g,j).replace(/punctSpace/g,B).replace(/punct/g,L).getRegex(),gt=h(/^~~?(?:((?!~)punct)|[^\s~])/,"u").replace(/punct/g,L).getRegex(),ft="^[^~]+(?=[^~])|(?!~)punct(~~?)(?=[\\s]|$)|notPunctSpace(~~?)(?!~)(?=punctSpace|$)|(?!~)punctSpace(~~?)(?=notPunctSpace)|[\\s](~~?)(?!~)(?=punct)|(?!~)punct(~~?)(?!~)(?=punct)|notPunctSpace(~~?)(?=notPunctSpace)",mt=h(ft,"gu").replace(/notPunctSpace/g,j).replace(/punctSpace/g,B).replace(/punct/g,L).getRegex(),xt=h(/\\(punct)/,"gu").replace(/punct/g,L).getRegex(),bt=h(/^<(scheme:[^\s\x00-\x1f<>]*|email)>/).replace("scheme",/[a-zA-Z][a-zA-Z0-9+.-]{1,31}/).replace("email",/[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+(@)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+(?![-_])/).getRegex(),Rt=h(te).replace("(?:-->|$)","-->").getRegex(),Tt=h("^comment|^</[a-zA-Z][a-zA-Z0-9-]*\\s*>|^<[a-zA-Z][a-zA-Z0-9-]*(?:attribute)*?\\s*/?>|^<\\?[\\s\\S]*?\\?>|^<![a-zA-Z]+\\s[\\s\\S]*?>|^<!\\[CDATA\\[[\\s\\S]*?\\]\\]>").replace("comment",Rt).replace("attribute",/\s+[a-zA-Z:_][\w.:-]*(?:\s*=\s*"[^"]*"|\s*=\s*'[^']*'|\s*=\s*[^\s"'=<>`]+)?/).getRegex(),be=/\[(?:\\[\s\S]|[^\[\]\\])*\]/,U=h(/(?:\[(?:brackets|\\[\s\S]|[^\[\]\\])*\]|\\[\s\S]|`+(?!`)[^`]*?`+(?!`)|``+(?=\])|[^\[\]\\`])*?/).replace("brackets",be).getRegex(),Ot=h(/^!?\[(label)\]\(\s*(href)(?:(?:[ \t]+(?:\n[ \t]*)?|\n[ \t]*)(title))?\s*\)/).replace("label",U).replace("href",/<(?:\\.|[^\n<>\\])+>|[^ \t\n\x00-\x1f]+|(?=\))/).replace("title",/"(?:\\"?|[^"\\])*"|'(?:\\'?|[^'\\])*'|\((?:\\\)?|[^)\\])*\)/).getRegex(),wt=h(/^!?\[(label)\]\[(ref)\]/).replace("label",U).replace("ref",ee).getRegex(),yt=h(/^!?\[(ref)\](?:\[\])?/).replace("ref",ee).getRegex(),pe=/(?!\s*\])(?:\\[\s\S]|[^\[\]\\]){1,999}/,Pt=h(/(?:[^\[\]\\`]*(?:\[(?:brackets|\\[\s\S]|[^\[\]\\])*\]|\\[\s\S]|`+(?!`)[^`]*?`+(?!`)|``+(?=\]))){0,999}?[^\[\]\\`]*?/).replace("brackets",be).getRegex(),St=h("reflink|nolink(?!\\()","g").replace("reflink",h(/^!?\[(label)\]\[(ref)\]/).replace("label",Pt).replace("ref",pe).getRegex()).replace("nolink",h(/^!?\[(ref)\](?:\[\])?/).replace("ref",pe).getRegex()).getRegex(),ce=/[hH][tT][tT][pP][sS]?|[fF][tT][pP]/,_t=/[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])/,$t=h(/(?:mailto:email|xmpp:email(?:\/[A-Za-z0-9@.]+)?)/).replace(/email/g,_t).getRegex(),re={_backpedal:E,anyPunctuation:xt,autolink:bt,blockSkip:rt,br:ge,code:Je,del:E,delLDelim:E,delRDelim:E,emStrongLDelim:st,emStrongRDelimAst:lt,emStrongRDelimUnd:ht,escape:Xe,link:Ot,nolink:yt,punctuation:Ye,reflink:wt,reflinkSearch:St,tag:Tt,text:Ve,url:E},Lt={...re,emStrongLDelim:at,emStrongRDelimAst:ct,emStrongRDelimUnd:kt,link:h(/^!?\[(label)\]\((.*?)\)/).replace("label",U).getRegex(),reflink:h(/^!?\[(label)\]\s*\[([^\]]*)\]/).replace("label",U).getRegex()},J={...re,emStrongRDelimAst:ut,emStrongLDelim:it,delLDelim:gt,delRDelim:mt,url:h(/^emailProtocol|^((?:protocol):\/\/|www\.)(?:[a-zA-Z0-9\-]+\.?)+[^\s<]*|^email/).replace("emailProtocol",$t).replace("protocol",ce).replace("email",/[A-Za-z0-9._+-]+(@)[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])/).getRegex(),_backpedal:/(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/,del:/^(~~?)(?=[^\s~])((?:\\[\s\S]|[^\\])*?(?:\\[\s\S]|[^\s~\\]))\1(?=[^~]|$)/,text:h(/^(?:[^a-zA-Z0-9](?=emailProtocol)|(`+|~+|[^`~])(?:(?=[`~])|(?= {2,}\n)|(?=[a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-]+@)|[\s\S]*?(?:(?=[\\<!\[`*~_]|\b_|protocol:\/\/|www\.|$)|[^ ](?= {2,}\n)|[^a-zA-Z0-9](?=emailProtocol)|[^a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-](?=[a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-]+@))))/).replace("protocol",ce).replace(/emailProtocol/g,/(?:mailto|xmpp):/).getRegex()},zt={...J,br:h(ge).replace("{2,}","*").getRegex(),text:h(J.text).replace("\\b_","\\b_| {2,}\\n").replace(/\{2,\}/g,"*").getRegex()},F={normal:ne,gfm:Ke,pedantic:We},D={normal:re,gfm:J,breaks:zt,pedantic:Lt};var At={"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"},Re=l=>At[l];function w(l,e){if(e){if(x.escapeTest.test(l))return l.replace(x.escapeReplace,Re)}else if(x.escapeTestNoEncode.test(l))return l.replace(x.escapeReplaceNoEncode,Re);return l}function Te(l){return l.replace(x.numericCharacterReference,(e,t,n)=>{let s=t===void 0?Number.parseInt(n,16):Number.parseInt(t,10);return s===0||s>1114111||s>=55296&&s<=57343?"\uFFFD":String.fromCodePoint(s)})}function se(l){try{l=encodeURI(l).replace(x.percentDecode,"%")}catch{return null}return l}function ie(l,e){let t=l.replace(x.findPipe,(r,o,i)=>{let u=!1,a=o;for(;--a>=0&&i[a]==="\\";)u=!u;return u?"|":" |"}),n=t.split(x.splitPipe),s=0;if(n[0].trim()||n.shift(),n.length>0&&!n.at(-1)?.trim()&&n.pop(),e)if(n.length>e)n.splice(e);else for(;n.length<e;)n.push("");for(;s<n.length;s++)n[s]=n[s].trim().replace(x.slashPipe,"|");return n}function z(l,e,t){let n=l.length;if(n===0)return"";let s=0;for(;s<n;){let r=l.charAt(n-s-1);if(r===e&&!t)s++;else if(r!==e&&t)s++;else break}return l.slice(0,n-s)}function oe(l){let e=l.split(`
+`),t=e.length-1;for(;t>=0&&x.blankLine.test(e[t]);)t--;return e.length-t<=2?l:e.slice(0,t+1).join(`
+`)}function q(l){return l.trim().toLowerCase().toUpperCase().toLowerCase()}function Oe(l,e){if(l.indexOf(e[1])===-1)return-1;let t=0;for(let n=0;n<l.length;n++)if(l[n]==="\\")n++;else if(l[n]===e[0])t++;else if(l[n]===e[1]&&(t--,t<0))return n;return t>0?-2:-1}function ae(l,e=0){let t=e,n="";for(let s of l)if(s==="	"){let r=4-t%4;n+=" ".repeat(r),t+=r}else n+=s,t++;return n}function we(l,e,t,n,s){let r=e.href,o=e.title||null,i=l[1].replace(s.other.outputLinkReplace,"$1"),u=l[0].charAt(0)==="!";n.state.inLink=!0;let a=n.state.linkEmitted,p=n.state.inRawBlock;n.state.linkEmitted=!1;let c=n.inlineTokens(i),d=n.state.linkEmitted;if(n.state.linkEmitted=a,n.state.inLink=!1,!u){if(d){n.state.inRawBlock=p;return}n.state.linkEmitted=!0}return{type:u?"image":"link",raw:t,href:r,title:o,text:i,tokens:c}}function Et(l,e,t){let n=l.match(t.other.indentCodeCompensation);if(n===null)return e;let s=n[1];return e.split(`
+`).map(r=>{let o=r.match(t.other.beginningSpace);if(o===null)return r;let[i]=o;return r.slice(Math.min(i.length,s.length))}).join(`
+`)}function ye(l,e,t,n){if(!e.includes("<"))return!1;for(let s=0;s<e.length;s++){if(e[s]==="\\"){s++;continue}if(e[s]==="`"){let i=n.inline.code.exec(e.slice(s));if(i){s+=i[0].length-1;continue}}if(e[s]!=="<")continue;let r=l.slice(t+s),o=n.inline.tag.exec(r)||n.inline.autolink.exec(r);if(o){if(o[0].length>e.length-s)return!0;s+=o[0].length-1}}return!1}var P=class{options;rules;lexer;constructor(e){this.options=e||O}space(e){let t=this.rules.block.newline.exec(e);if(t&&t[0].length>0)return{type:"space",raw:t[0]}}code(e){let t=this.rules.block.code.exec(e);if(t){let n=this.options.pedantic?t[0]:oe(t[0]),s=n.replace(this.rules.other.codeRemoveIndent,"");return{type:"code",raw:n,codeBlockStyle:"indented",text:s}}}fences(e){let t=this.rules.block.fences.exec(e);if(t){let n=t[0],s=Et(n,t[3]||"",this.rules);return{type:"code",raw:n,lang:t[2]?t[2].trim().replace(this.rules.inline.anyPunctuation,"$1"):t[2],text:s}}}heading(e){let t=this.rules.block.heading.exec(e);if(t){let n=t[2].trim();if(this.rules.other.endingHash.test(n)){let s=z(n,"#");(this.options.pedantic||!s||this.rules.other.endingSpaceTabChar.test(s))&&(n=s.trim())}return{type:"heading",raw:z(t[0],`
+`),depth:t[1].length,text:n,tokens:this.lexer.inline(n)}}}hr(e){let t=this.rules.block.hr.exec(e);if(t)return{type:"hr",raw:z(t[0],`
+`)}}blockquote(e){let t=this.rules.block.blockquote.exec(e);if(t){let n=z(t[0],`
+`).split(`
+`),s="",r="",o=[];for(;n.length>0;){let i=!1,u=[],a;for(a=0;a<n.length;a++)if(this.rules.other.blockquoteStart.test(n[a]))u.push(n[a]),i=!0;else if(!i)u.push(n[a]);else break;n=n.slice(a);let p=u.join(`
+`),c=p.replace(this.rules.other.blockquoteSetextReplace,`
+    $1`).replace(this.rules.other.blockquoteSetextReplace2,"");s=s?`${s}
+${p}`:p,r=r?`${r}
+${c}`:c;let d=this.lexer.state.top;if(this.lexer.state.top=!0,this.lexer.blockTokens(c,o,!0),this.lexer.state.top=d,n.length===0)break;let m=o.at(-1);if(m?.type==="code")break;if(m?.type==="blockquote"){let T=m,g=n.join(`
+`),y=T.raw+`
+`+g.replace(this.rules.other.blockquoteSetextReplace2,""),f=this.blockquote(y);o[o.length-1]=f;let I=y.substring(f.raw.length).replace(/^\n/,""),Z=I?I.split(`
+`).length:0,H=Z?n.slice(0,-Z):n;H.length>0&&(s=`${s}
+${H.join(`
+`)}`),r=r.substring(0,r.length-T.text.length)+f.text;break}else if(m?.type==="list"){let T=m,g=T.raw+`
+`+n.join(`
+`),y=this.list(g);o[o.length-1]=y,s=s.substring(0,s.length-m.raw.length)+y.raw,r=r.substring(0,r.length-T.raw.length)+y.raw,n=g.substring(o.at(-1).raw.length).split(`
+`);continue}}return{type:"blockquote",raw:s,tokens:o,text:r}}}list(e){let t=this.rules.block.list.exec(e);if(t){let n=t[1].trim(),s=n.length>1,r={type:"list",raw:"",ordered:s,start:s?+n.slice(0,-1):"",loose:!1,items:[]};n=s?`\\d{1,9}\\${n.slice(-1)}`:`\\${n}`,this.options.pedantic&&(n=s?n:"[*+-]");let o=this.rules.other.listItemRegex(n),i=!1;for(;e;){let a=!1,p="",c="";if(!(t=o.exec(e))||this.rules.block.hr.test(e))break;p=t[0],e=e.substring(p.length);let d=t[2].split(`
+`,1)[0],m=t[1].length,T=this.options.pedantic?ae(d,m):d.replace(this.rules.other.leadingSpaceTab,I=>ae(I,m)),g=e.split(`
+`,1)[0],y=!T.trim(),f=0;if(this.options.pedantic?(f=2,c=T.trimStart()):y?f=m+1:(f=T.search(this.rules.other.nonSpaceChar),f=f>4?1:f,c=T.slice(f),f+=m),y&&this.rules.other.blankLine.test(g)&&(p+=g+`
+`,e=e.substring(g.length+1),a=!0),!a){let I=this.rules.other.nextBulletRegex(f),Z=this.rules.other.hrRegex(f),H=this.rules.other.fencesBeginRegex(f),le=this.rules.other.headingBeginRegex(f),Se=this.rules.other.htmlBeginRegex(f),_e=this.rules.other.blockquoteBeginRegex(f);for(;e;){let K=e.split(`
+`,1)[0],G;if(g=K,this.options.pedantic?(g=g.replace(this.rules.other.listReplaceNesting,"  "),G=g):G=g.replace(this.rules.other.leadingSpaceTab,$e=>$e.replace(this.rules.other.tabCharGlobal,"    ")),H.test(g)||le.test(g)||Se.test(g)||_e.test(g)||I.test(g)||Z.test(g))break;if(G.search(this.rules.other.nonSpaceChar)>=f||!g.trim())c+=`
+`+G.slice(f);else{if(y||T.replace(this.rules.other.tabCharGlobal,"    ").search(this.rules.other.nonSpaceChar)>=4||H.test(T)||le.test(T)||Z.test(T))break;c+=`
+`+g}y=!g.trim(),p+=K+`
+`,e=e.substring(K.length+1),T=G.slice(f)}}r.loose||(i?r.loose=!0:this.rules.other.doubleBlankLine.test(p)&&(i=!0)),r.items.push({type:"list_item",raw:p,task:!!this.options.gfm&&this.rules.other.listIsTask.test(c),loose:!1,text:c,tokens:[]}),r.raw+=p}let u=r.items.at(-1);if(u)u.raw=u.raw.trimEnd(),u.text=u.text.trimEnd();else return;r.raw=r.raw.trimEnd();for(let a of r.items)if(this.lexer.state.top=!1,a.tokens=this.lexer.blockTokens(a.text,[]),!r.loose){let p=a.tokens.filter(d=>d.type==="space"),c=p.length>0&&p.some(d=>this.rules.other.anyLine.test(d.raw));r.loose=c}for(let a of r.items){let p=a.tokens[0];if(a.task&&(p?.type==="text"||p?.type==="paragraph")){a.text=a.text.replace(this.rules.other.listReplaceTask,""),p.raw=p.raw.replace(this.rules.other.listReplaceTask,""),p.text=p.text.replace(this.rules.other.listReplaceTask,"");for(let d=this.lexer.inlineQueue.length-1;d>=0;d--)if(this.rules.other.listIsTask.test(this.lexer.inlineQueue[d].src)){this.lexer.inlineQueue[d].src=this.lexer.inlineQueue[d].src.replace(this.rules.other.listReplaceTask,"");break}let c=this.rules.other.listTaskCheckbox.exec(a.raw);if(c){let d={type:"checkbox",raw:c[0]+" ",checked:c[0]!=="[ ]"};a.checked=d.checked,r.loose?a.tokens[0]&&["paragraph","text"].includes(a.tokens[0].type)&&"tokens"in a.tokens[0]&&a.tokens[0].tokens?(a.tokens[0].raw=d.raw+a.tokens[0].raw,a.tokens[0].text=d.raw+a.tokens[0].text,a.tokens[0].tokens.unshift(d)):a.tokens.unshift({type:"paragraph",raw:d.raw,text:d.raw,tokens:[d]}):a.tokens.unshift(d)}}else a.task&&(a.task=!1)}if(r.loose)for(let a of r.items){a.loose=!0;for(let p of a.tokens)p.type==="text"&&(p.type="paragraph")}return r}}html(e){let t=this.rules.block.html.exec(e);if(t){let n=oe(t[0]);return{type:"html",block:!0,raw:n,pre:t[1]==="pre"||t[1]==="script"||t[1]==="style",text:n}}}def(e){let t=this.rules.block.def.exec(e);if(t){let n=q(t[1]).replace(this.rules.other.multipleSpaceGlobal," "),s=t[2]?t[2].replace(this.rules.other.hrefBrackets,"$1").replace(this.rules.inline.anyPunctuation,"$1"):"",r=t[3]?t[3].substring(1,t[3].length-1).replace(this.rules.inline.anyPunctuation,"$1"):t[3];return{type:"def",tag:n,raw:z(t[0],`
+`),href:s,title:r}}}table(e){let t=this.rules.block.table.exec(e);if(!t||!this.rules.other.tableDelimiter.test(t[2]))return;let n=ie(t[1]),s=t[2].replace(this.rules.other.tableAlignChars,"").split("|"),r=t[3]?.trim()?t[3].replace(this.rules.other.tableRowBlankLine,"").split(`
+`):[],o={type:"table",raw:z(t[0],`
+`),header:[],align:[],rows:[]};if(n.length===s.length){for(let i of s)this.rules.other.tableAlignRight.test(i)?o.align.push("right"):this.rules.other.tableAlignCenter.test(i)?o.align.push("center"):this.rules.other.tableAlignLeft.test(i)?o.align.push("left"):o.align.push(null);for(let i=0;i<n.length;i++)o.header.push({text:n[i],tokens:this.lexer.inline(n[i]),header:!0,align:o.align[i]});for(let i of r)o.rows.push(ie(i,o.header.length).map((u,a)=>({text:u,tokens:this.lexer.inline(u),header:!1,align:o.align[a]})));return o}}lheading(e){let t=this.rules.block.lheading.exec(e);if(t){let n=t[1].trim();return{type:"heading",raw:z(t[0],`
+`),depth:t[2].charAt(0)==="="?1:2,text:n,tokens:this.lexer.inline(n)}}}paragraph(e){let t=this.rules.block.paragraph.exec(e);if(t){let n=t[1].charAt(t[1].length-1)===`
+`?t[1].slice(0,-1):t[1];return{type:"paragraph",raw:t[0],text:n,tokens:this.lexer.inline(n)}}}text(e){let t=this.rules.block.text.exec(e);if(t)return{type:"text",raw:t[0],text:t[0],tokens:this.lexer.inline(t[0])}}escape(e){let t=this.rules.inline.escape.exec(e);if(t)return{type:"escape",raw:t[0],text:t[1]}}tag(e){let t=this.rules.inline.tag.exec(e);if(t)return!this.lexer.state.inLink&&this.rules.other.startATag.test(t[0])?this.lexer.state.inLink=!0:this.lexer.state.inLink&&this.rules.other.endATag.test(t[0])&&(this.lexer.state.inLink=!1),!this.lexer.state.inRawBlock&&this.rules.other.startPreScriptTag.test(t[0])?this.lexer.state.inRawBlock=!0:this.lexer.state.inRawBlock&&this.rules.other.endPreScriptTag.test(t[0])&&(this.lexer.state.inRawBlock=!1),{type:"html",raw:t[0],inLink:this.lexer.state.inLink,inRawBlock:this.lexer.state.inRawBlock,block:!1,text:t[0]}}link(e){let t=this.rules.inline.link.exec(e);if(t){let n=t[0].charAt(0)==="!"?2:1;if(!this.options.pedantic&&ye(e,t[1],n,this.rules))return;let s=t[2].trim();if(!this.options.pedantic&&this.rules.other.startAngleBracket.test(s)){if(!this.rules.other.endAngleBracket.test(s))return;let i=z(s.slice(0,-1),"\\");if((s.length-i.length)%2===0)return}else{let i=Oe(t[2],"()");if(i===-2)return;if(i>-1){let a=(t[0].indexOf("!")===0?5:4)+t[1].length+i;t[2]=t[2].substring(0,i),t[0]=t[0].substring(0,a).trim(),t[3]=""}}let r=t[2],o="";if(this.options.pedantic){let i=this.rules.other.pedanticHrefTitle.exec(r);i&&(r=i[1],o=i[3])}else o=t[3]?t[3].slice(1,-1):"";return r=r.trim(),this.rules.other.startAngleBracket.test(r)&&(this.options.pedantic&&!this.rules.other.endAngleBracket.test(s)?r=r.slice(1):r=r.slice(1,-1)),we(t,{href:r&&r.replace(this.rules.inline.anyPunctuation,"$1"),title:o&&o.replace(this.rules.inline.anyPunctuation,"$1")},t[0],this.lexer,this.rules)}}reflink(e,t){let n;if((n=this.rules.inline.reflink.exec(e))||(n=this.rules.inline.nolink.exec(e))){let s=n[0].charAt(0)==="!"?2:1;if(!this.options.pedantic&&ye(e,n[1],s,this.rules))return;let r=(n[2]||n[1]).replace(this.rules.other.multipleSpaceGlobal," "),o=t[q(r)];if(!o){let i=n[0].charAt(0);return{type:"text",raw:i,text:i}}return we(n,o,n[0],this.lexer,this.rules)}}emStrong(e,t,n=""){let s=this.rules.inline.emStrongLDelim.exec(e);if(!s||!s[1]&&!s[2]&&!s[3]&&!s[4]||s[4]&&n.match(this.rules.other.unicodeAlphaNumeric))return;if(!(s[1]||s[3]||"")||!n||this.rules.inline.punctuation.exec(n)){let o=[...s[0]].length-1,i,u,a=o,p=0,c=s[0][0],d=n===c,m=c==="*"?this.rules.inline.emStrongRDelimAst:this.rules.inline.emStrongRDelimUnd;for(m.lastIndex=0,t=t.slice(-1*e.length+o);(s=m.exec(t))!==null;){if(i=s[1]||s[2]||s[3]||s[4]||s[5]||s[6],!i)continue;if(u=[...i].length,s[3]||s[4]){a+=u;continue}else if(s[5]||s[6]){if(o%3&&!((o+u)%3)){p+=u;continue}if(d)break}if(a-=u,a>0)continue;u=Math.min(u,u+a+p);let T=[...s[0]][0].length,g=e.slice(0,o+s.index+T+u);if(Math.min(o,u)%2){let f=g.slice(1,-1);return{type:"em",raw:g,text:f,tokens:this.lexer.inlineTokens(f)}}let y=g.slice(2,-2);return{type:"strong",raw:g,text:y,tokens:this.lexer.inlineTokens(y)}}}}codespan(e){let t=this.rules.inline.code.exec(e);if(t){let n=t[2].replace(this.rules.other.newLineCharGlobal," "),s=this.rules.other.nonSpaceChar.test(n),r=this.rules.other.startingSpaceChar.test(n)&&this.rules.other.endingSpaceChar.test(n);return s&&r&&(n=n.substring(1,n.length-1)),{type:"codespan",raw:t[0],text:n}}}br(e){let t=this.rules.inline.br.exec(e);if(t)return{type:"br",raw:t[0]}}del(e,t,n=""){let s=this.rules.inline.delLDelim.exec(e);if(!s)return;if(!(s[1]||"")||!n||this.rules.inline.punctuation.exec(n)){let o=[...s[0]].length-1,i,u,a=o,p=this.rules.inline.delRDelim;for(p.lastIndex=0,t=t.slice(-1*e.length+o);(s=p.exec(t))!==null;){if(i=s[1]||s[2]||s[3]||s[4]||s[5]||s[6],!i||(u=[...i].length,u!==o))continue;if(s[3]||s[4]){a+=u;continue}if(a-=u,a>0)continue;u=Math.min(u,u+a);let c=[...s[0]][0].length,d=e.slice(0,o+s.index+c+u),m=d.slice(o,-o);return{type:"del",raw:d,text:m,tokens:this.lexer.inlineTokens(m)}}}}autolink(e){let t=this.rules.inline.autolink.exec(e);if(t){let n,s;return t[2]==="@"?(n=t[1],s="mailto:"+n):(n=t[1],s=n),{type:"link",raw:t[0],text:n,href:s,autolink:!0,tokens:[{type:"text",raw:n,text:n}]}}}url(e){let t;if(t=this.rules.inline.url.exec(e)){let n,s;if(t[2]==="@")n=t[0],s="mailto:"+n;else{let r;do r=t[0],t[0]=this.rules.inline._backpedal.exec(t[0])?.[0]??"";while(r!==t[0]);n=t[0],t[1]==="www."?s="http://"+t[0]:s=t[0]}return{type:"link",raw:t[0],text:n,href:s,autolink:!0,tokens:[{type:"text",raw:n,text:n}]}}}inlineText(e){let t=this.rules.inline.text.exec(e);if(t){let n=this.lexer.state.inRawBlock;return{type:"text",raw:t[0],text:n?t[0]:Te(t[0]),escaped:n}}}};var b=class l{tokens;options;state;inlineQueue;tokenizer;constructor(e){this.tokens=[],this.tokens.links=Object.create(null),this.options=e||O,this.options.tokenizer=this.options.tokenizer||new P,this.tokenizer=this.options.tokenizer,this.tokenizer.options=this.options,this.tokenizer.lexer=this,this.inlineQueue=[],this.state={inLink:!1,inRawBlock:!1,linkEmitted:!1,top:!0};let t={other:x,block:F.normal,inline:D.normal};this.options.pedantic?(t.block=F.pedantic,t.inline=D.pedantic):this.options.gfm&&(t.block=F.gfm,this.options.breaks?t.inline=D.breaks:t.inline=D.gfm),this.tokenizer.rules=t}static get rules(){return{block:F,inline:D}}static lex(e,t){return new l(t).lex(e)}static lexInline(e,t){return new l(t).inlineTokens(e)}lex(e){e=e.replace(x.carriageReturn,`
+`),this.blockTokens(e,this.tokens);for(let t=0;t<this.inlineQueue.length;t++){let n=this.inlineQueue[t];this.inlineTokens(n.src,n.tokens)}return this.inlineQueue=[],this.tokens}blockTokens(e,t=[],n=!1){this.tokenizer.lexer=this,this.options.pedantic&&(e=e.replace(x.tabCharGlobal,"    ").replace(x.spaceLine,""));let s=1/0;for(;e;){if(e.length<s)s=e.length;else{this.infiniteLoopError(e.charCodeAt(0));break}let r;if(this.options.extensions?.block?.some(i=>(r=i.call({lexer:this},e,t))?(e=e.substring(r.raw.length),t.push(r),!0):!1))continue;if(r=this.tokenizer.space(e)){e=e.substring(r.raw.length);let i=t.at(-1);r.raw.length===1&&i!==void 0?i.raw+=`
+`:t.push(r);continue}if(r=this.tokenizer.code(e)){e=e.substring(r.raw.length);let i=t.at(-1);i?.type==="paragraph"||i?.type==="text"?(i.raw+=(i.raw.endsWith(`
+`)?"":`
+`)+r.raw,i.text+=`
+`+r.text,this.inlineQueue.at(-1).src=i.text):t.push(r);continue}if(r=this.tokenizer.fences(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.heading(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.hr(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.blockquote(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.list(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.html(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.def(e)){e=e.substring(r.raw.length);let i=t.at(-1);i?.type==="paragraph"||i?.type==="text"?(i.raw+=(i.raw.endsWith(`
+`)?"":`
+`)+r.raw,i.text+=`
+`+r.raw,this.inlineQueue.at(-1).src=i.text):this.tokens.links[r.tag]||(this.tokens.links[r.tag]={href:r.href,title:r.title},t.push(r));continue}if(r=this.tokenizer.table(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.lheading(e)){e=e.substring(r.raw.length),t.push(r);continue}let o=e;if(this.options.extensions?.startBlock){let i=1/0,u=e.slice(1),a;this.options.extensions.startBlock.forEach(p=>{a=p.call({lexer:this},u),typeof a=="number"&&a>=0&&(i=Math.min(i,a))}),i<1/0&&i>=0&&(o=e.substring(0,i+1))}if(this.state.top&&(r=this.tokenizer.paragraph(o))){let i=t.at(-1);n&&i?.type==="paragraph"?(i.raw+=(i.raw.endsWith(`
+`)?"":`
+`)+r.raw,i.text+=`
+`+r.text,this.inlineQueue.pop(),this.inlineQueue.at(-1).src=i.text):t.push(r),n=o.length!==e.length,e=e.substring(r.raw.length);continue}if(r=this.tokenizer.text(e)){e=e.substring(r.raw.length);let i=t.at(-1);i?.type==="text"?(i.raw+=(i.raw.endsWith(`
+`)?"":`
+`)+r.raw,i.text+=`
+`+r.text,this.inlineQueue.pop(),this.inlineQueue.at(-1).src=i.text):t.push(r);continue}if(e){this.infiniteLoopError(e.charCodeAt(0));break}}return this.state.top=!0,t}inline(e,t=[]){return this.inlineQueue.push({src:e,tokens:t}),t}linkInText(e){if(!e.includes("["))return!1;let t=this.tokenizer.rules.inline.link;for(let n of e.matchAll(this.tokenizer.rules.inline.blockSkip))if(t.test(n[0])&&e.charAt(n.index-1)!=="!")return!0;for(let n of e.matchAll(this.tokenizer.rules.inline.reflinkSearch)){let s=n[0],r=s.lastIndexOf("[");if(!(s.charAt(0)==="!"||!Object.hasOwn(this.tokens.links,q(s.slice(r+1,-1))))&&!(r>1&&this.linkInText(s.slice(1,r-1))))return!0}return!1}inlineTokens(e,t=[]){this.tokenizer.lexer=this;let n=e;if(this.tokens.links&&e.includes("[")){let i=this.tokenizer.rules.inline.reflinkSearch,u=a=>{let p=a.lastIndexOf("[");if(!Object.hasOwn(this.tokens.links,q(a.slice(p+1,-1))))return a;if(p>1&&a.charAt(0)!=="!"){let c=a.slice(1,p-1);if(this.linkInText(c))return"["+c.replace(i,u)+"]["+"a".repeat(a.length-p-2)+"]"}return"["+"a".repeat(a.length-2)+"]"};n=n.replace(i,u)}n=n.replace(this.tokenizer.rules.inline.anyPunctuation,i=>"+".repeat(i.length)),n=n.replace(this.tokenizer.rules.inline.blockSkip,(i,u,a)=>{let p=a?a.length:0;return i.slice(0,p)+"["+"a".repeat(i.length-p-2)+"]"}),n=this.options.hooks?.emStrongMask?.call({lexer:this},n)??n;let s=!1,r="",o=1/0;for(;e;){if(e.length<o)o=e.length;else{this.infiniteLoopError(e.charCodeAt(0));break}s||(r=""),s=!1;let i;if(this.options.extensions?.inline?.some(a=>(i=a.call({lexer:this},e,t))?(e=e.substring(i.raw.length),t.push(i),!0):!1))continue;if(i=this.tokenizer.escape(e)){e=e.substring(i.raw.length),t.push(i);continue}if(i=this.tokenizer.tag(e)){e=e.substring(i.raw.length),t.push(i);continue}if(i=this.tokenizer.link(e)){e=e.substring(i.raw.length),t.push(i);continue}if(i=this.tokenizer.reflink(e,this.tokens.links)){e=e.substring(i.raw.length);let a=t.at(-1);i.type==="text"&&a?.type==="text"?(a.raw+=i.raw,a.text+=i.text):t.push(i);continue}if(i=this.tokenizer.emStrong(e,n,r)){e=e.substring(i.raw.length),t.push(i);continue}if(i=this.tokenizer.codespan(e)){e=e.substring(i.raw.length),t.push(i);continue}if(i=this.tokenizer.br(e)){e=e.substring(i.raw.length),t.push(i);continue}if(i=this.tokenizer.del(e,n,r)){e=e.substring(i.raw.length),t.push(i);continue}if(i=this.tokenizer.autolink(e)){e=e.substring(i.raw.length),t.push(i);continue}if(!this.state.inLink&&(i=this.tokenizer.url(e))){e=e.substring(i.raw.length),t.push(i);continue}let u=e;if(this.options.extensions?.startInline){let a=1/0,p=e.slice(1),c;this.options.extensions.startInline.forEach(d=>{c=d.call({lexer:this},p),typeof c=="number"&&c>=0&&(a=Math.min(a,c))}),a<1/0&&a>=0&&(u=e.substring(0,a+1))}if(i=this.tokenizer.inlineText(u)){e=e.substring(i.raw.length),i.raw.slice(-1)!=="_"&&(r=i.raw.slice(-1)),s=!0;let a=t.at(-1);a?.type==="text"?(a.raw+=i.raw,a.text+=i.text):t.push(i);continue}if(e){this.infiniteLoopError(e.charCodeAt(0));break}}return t}infiniteLoopError(e){let t="Infinite loop on byte: "+e;if(this.options.silent)console.error(t);else throw new Error(t)}};var S=class{options;parser;constructor(e){this.options=e||O}space(e){return""}code({text:e,lang:t,escaped:n}){let s=(t||"").match(x.notSpaceStart)?.[0],r=e?e.replace(x.endingNewline,"")+`
+`:"";return s?'<pre><code class="language-'+w(s)+'">'+(n?r:w(r,!0))+`</code></pre>
+`:"<pre><code>"+(n?r:w(r,!0))+`</code></pre>
+`}blockquote({tokens:e}){return`<blockquote>
+${this.parser.parse(e)}</blockquote>
+`}html({text:e}){return e}def(e){return""}heading({tokens:e,depth:t}){return`<h${t}>${this.parser.parseInline(e)}</h${t}>
+`}hr(e){return`<hr>
+`}list(e){let t=e.ordered,n=e.start,s="";for(let i=0;i<e.items.length;i++){let u=e.items[i];s+=this.listitem(u)}let r=t?"ol":"ul",o=t&&n!==1?' start="'+n+'"':"";return"<"+r+o+`>
+`+s+"</"+r+`>
+`}listitem(e){return`<li>${this.parser.parse(e.tokens)}</li>
+`}checkbox({checked:e}){return"<input "+(e?'checked="" ':"")+'disabled="" type="checkbox"> '}paragraph({tokens:e}){return`<p>${this.parser.parseInline(e)}</p>
+`}table(e){let t="",n="";for(let r=0;r<e.header.length;r++)n+=this.tablecell(e.header[r]);t+=this.tablerow({text:n});let s="";for(let r=0;r<e.rows.length;r++){let o=e.rows[r];n="";for(let i=0;i<o.length;i++)n+=this.tablecell(o[i]);s+=this.tablerow({text:n})}return s&&(s=`<tbody>${s}</tbody>`),`<table>
+<thead>
+`+t+`</thead>
+`+s+`</table>
+`}tablerow({text:e}){return`<tr>
+${e}</tr>
+`}tablecell(e){let t=this.parser.parseInline(e.tokens),n=e.header?"th":"td";return(e.align?`<${n} align="${e.align}">`:`<${n}>`)+t+`</${n}>
+`}strong({tokens:e}){return`<strong>${this.parser.parseInline(e)}</strong>`}em({tokens:e}){return`<em>${this.parser.parseInline(e)}</em>`}codespan({text:e}){return`<code>${w(e,!0)}</code>`}br(e){return"<br>"}del({tokens:e}){return`<del>${this.parser.parseInline(e)}</del>`}link({href:e,title:t,text:n,tokens:s,autolink:r}){let o=r?w(n,!0):this.parser.parseInline(s),i=se(e);if(i===null)return o;e=w(i,r);let u='<a href="'+e+'"';return t&&(u+=' title="'+w(t)+'"'),u+=">"+o+"</a>",u}image({href:e,title:t,text:n,tokens:s}){s&&(n=this.parser.parseInline(s,this.parser.textRenderer));let r=se(e);if(r===null)return w(n);e=r;let o=`<img src="${w(e)}" alt="${w(n)}"`;return t&&(o+=` title="${w(t)}"`),o+=">",o}text(e){return"tokens"in e&&e.tokens?this.parser.parseInline(e.tokens):"escaped"in e&&e.escaped?e.text:w(e.text)}};var $=class{strong({text:e}){return e}em({text:e}){return e}codespan({text:e}){return e}del({text:e}){return e}html({text:e}){return e}text({text:e}){return e}link({text:e}){return""+e}image({text:e}){return""+e}br(){return""}checkbox({raw:e}){return e}};var R=class l{options;renderer;textRenderer;constructor(e){this.options=e||O,this.options.renderer=this.options.renderer||new S,this.renderer=this.options.renderer,this.renderer.options=this.options,this.renderer.parser=this,this.textRenderer=new $}static parse(e,t){return new l(t).parse(e)}static parseInline(e,t){return new l(t).parseInline(e)}parse(e){this.renderer.parser=this;let t="";for(let n=0;n<e.length;n++){let s=e[n];if(this.options.extensions?.renderers?.[s.type]){let o=s,i=this.options.extensions.renderers[o.type].call({parser:this},o);if(i!==!1||!["space","hr","heading","code","table","blockquote","list","checkbox","html","def","paragraph","text"].includes(o.type)){t+=i||"";continue}}let r=s;switch(r.type){case"space":{t+=this.renderer.space(r);break}case"hr":{t+=this.renderer.hr(r);break}case"heading":{t+=this.renderer.heading(r);break}case"code":{t+=this.renderer.code(r);break}case"table":{t+=this.renderer.table(r);break}case"blockquote":{t+=this.renderer.blockquote(r);break}case"list":{t+=this.renderer.list(r);break}case"checkbox":{t+=this.renderer.checkbox(r);break}case"html":{t+=this.renderer.html(r);break}case"def":{t+=this.renderer.def(r);break}case"paragraph":{t+=this.renderer.paragraph(r);break}case"text":{t+=this.renderer.text(r);break}default:{let o='Token with "'+r.type+'" type was not found.';if(this.options.silent)return console.error(o),"";throw new Error(o)}}}return t}parseInline(e,t=this.renderer){this.renderer.parser=this;let n="";for(let s=0;s<e.length;s++){let r=e[s];if(this.options.extensions?.renderers?.[r.type]){let i=this.options.extensions.renderers[r.type].call({parser:this},r);if(i!==!1||!["escape","html","link","image","checkbox","strong","em","codespan","br","del","text"].includes(r.type)){n+=i||"";continue}}let o=r;switch(o.type){case"escape":{n+=t.text(o);break}case"html":{n+=t.html(o);break}case"link":{n+=t.link(o);break}case"image":{n+=t.image(o);break}case"checkbox":{n+=t.checkbox(o);break}case"strong":{n+=t.strong(o);break}case"em":{n+=t.em(o);break}case"codespan":{n+=t.codespan(o);break}case"br":{n+=t.br(o);break}case"del":{n+=t.del(o);break}case"text":{n+=t.text(o);break}default:{let i='Token with "'+o.type+'" type was not found.';if(this.options.silent)return console.error(i),"";throw new Error(i)}}}return n}};var _=class{options;block;constructor(e){this.options=e||O}static passThroughHooks=new Set(["preprocess","postprocess","processAllTokens","emStrongMask"]);static passThroughHooksRespectAsync=new Set(["preprocess","postprocess","processAllTokens"]);preprocess(e){return e}postprocess(e){return e}processAllTokens(e){return e}emStrongMask(e){return e}provideLexer(e=this.block){return e?b.lex:b.lexInline}provideParser(e=this.block){return e?R.parse:R.parseInline}};var v=class{defaults=A();options=this.setOptions;parse=this.parseMarkdown(!0);parseInline=this.parseMarkdown(!1);Parser=R;Renderer=S;TextRenderer=$;Lexer=b;Tokenizer=P;Hooks=_;constructor(...e){this.use(...e)}walkTokens(e,t){let n=[];for(let s of e)switch(n=n.concat(t.call(this,s)),s.type){case"table":{let r=s;for(let o of r.header)n=n.concat(this.walkTokens(o.tokens,t));for(let o of r.rows)for(let i of o)n=n.concat(this.walkTokens(i.tokens,t));break}case"list":{let r=s;n=n.concat(this.walkTokens(r.items,t));break}default:{let r=s;this.defaults.extensions?.childTokens?.[r.type]?this.defaults.extensions.childTokens[r.type].forEach(o=>{let i=r[o].flat(1/0);n=n.concat(this.walkTokens(i,t))}):r.tokens&&(n=n.concat(this.walkTokens(r.tokens,t)))}}return n}use(...e){let t=this.defaults.extensions||{renderers:{},childTokens:{}};return e.forEach(n=>{let s={...n};if(s.async=this.defaults.async||s.async||!1,n.extensions&&(n.extensions.forEach(r=>{if(!r.name)throw new Error("extension name required");if("renderer"in r){let o=t.renderers[r.name];o?t.renderers[r.name]=function(...i){let u=r.renderer.apply(this,i);return u===!1&&(u=o.apply(this,i)),u}:t.renderers[r.name]=r.renderer}if("tokenizer"in r){if(!r.level||r.level!=="block"&&r.level!=="inline")throw new Error("extension level must be 'block' or 'inline'");let o=t[r.level];o?o.unshift(r.tokenizer):t[r.level]=[r.tokenizer],r.start&&(r.level==="block"?t.startBlock?t.startBlock.push(r.start):t.startBlock=[r.start]:r.level==="inline"&&(t.startInline?t.startInline.push(r.start):t.startInline=[r.start]))}"childTokens"in r&&r.childTokens&&(t.childTokens[r.name]=r.childTokens)}),s.extensions=t),n.renderer){let r=this.defaults.renderer||new S(this.defaults);for(let o in n.renderer){if(!(o in r))throw new Error(`renderer '${o}' does not exist`);if(["options","parser"].includes(o))continue;let i=o,u=n.renderer[i],a=r[i];r[i]=(...p)=>{let c=u.apply(r,p);return c===!1&&(c=a.apply(r,p)),c||""}}s.renderer=r}if(n.tokenizer){let r=this.defaults.tokenizer||new P(this.defaults);for(let o in n.tokenizer){if(!(o in r))throw new Error(`tokenizer '${o}' does not exist`);if(["options","rules","lexer"].includes(o))continue;let i=o,u=n.tokenizer[i],a=r[i];r[i]=(...p)=>{let c=u.apply(r,p);return c===!1&&(c=a.apply(r,p)),c}}s.tokenizer=r}if(n.hooks){let r=this.defaults.hooks||new _;for(let o in n.hooks){if(!(o in r))throw new Error(`hook '${o}' does not exist`);if(["options","block"].includes(o))continue;let i=o,u=n.hooks[i],a=r[i];_.passThroughHooks.has(o)?r[i]=p=>{if(this.defaults.async&&_.passThroughHooksRespectAsync.has(o))return(async()=>{let d=await u.call(r,p);return a.call(r,d)})();let c=u.call(r,p);return a.call(r,c)}:r[i]=(...p)=>{if(this.defaults.async)return(async()=>{let d=await u.apply(r,p);return d===!1&&(d=await a.apply(r,p)),d})();let c=u.apply(r,p);return c===!1&&(c=a.apply(r,p)),c}}s.hooks=r}if(n.walkTokens){let r=this.defaults.walkTokens,o=n.walkTokens;s.walkTokens=function(i){let u=[];return u.push(o.call(this,i)),r&&(u=u.concat(r.call(this,i))),u}}this.defaults={...this.defaults,...s}}),this}setOptions(e){return this.defaults={...this.defaults,...e},this}lexer(e,t){return b.lex(e,t??this.defaults)}parser(e,t){return R.parse(e,t??this.defaults)}parseMarkdown(e){return(n,s)=>{let r={...s},o={...this.defaults,...r},i=this.onError(!!o.silent,!!o.async);if(this.defaults.async===!0&&r.async===!1)return i(new Error("marked(): The async option was set to true by an extension. Remove async: false from the parse options object to return a Promise."));if(typeof n>"u"||n===null)return i(new Error("marked(): input parameter is undefined or null"));if(typeof n!="string")return i(new Error("marked(): input parameter is of type "+Object.prototype.toString.call(n)+", string expected"));if(o.hooks&&(o.hooks.options=o,o.hooks.block=e),o.async)return(async()=>{let u=o.hooks?await o.hooks.preprocess(n):n,p=await(o.hooks?await o.hooks.provideLexer(e):e?b.lex:b.lexInline)(u,o),c=o.hooks?await o.hooks.processAllTokens(p):p;o.walkTokens&&await Promise.all(this.walkTokens(c,o.walkTokens));let m=await(o.hooks?await o.hooks.provideParser(e):e?R.parse:R.parseInline)(c,o);return o.hooks?await o.hooks.postprocess(m):m})().catch(i);try{o.hooks&&(n=o.hooks.preprocess(n));let a=(o.hooks?o.hooks.provideLexer(e):e?b.lex:b.lexInline)(n,o);o.hooks&&(a=o.hooks.processAllTokens(a)),o.walkTokens&&this.walkTokens(a,o.walkTokens);let c=(o.hooks?o.hooks.provideParser(e):e?R.parse:R.parseInline)(a,o);return o.hooks&&(c=o.hooks.postprocess(c)),c}catch(u){return i(u)}}}onError(e,t){return n=>{if(n.message+=`
+Please report this to https://github.com/markedjs/marked.`,e){let s="<p>An error occurred:</p><pre>"+w(n.message+"",!0)+"</pre>";return t?Promise.resolve(s):s}if(t)return Promise.reject(n);throw n}}};var M=new v;function k(l,e){return M.parse(l,e)}k.options=k.setOptions=function(l){return M.setOptions(l),k.defaults=M.defaults,X(k.defaults),k};k.getDefaults=A;k.defaults=O;function Pe(...l){return M.use(...l),k.defaults=M.defaults,X(k.defaults),k}k.use=Pe;k.walkTokens=function(l,e){return M.walkTokens(l,e)};k.parseInline=M.parseInline;k.Parser=R;k.parser=R.parse;k.Renderer=S;k.TextRenderer=$;k.Lexer=b;k.lexer=b.lex;k.Tokenizer=P;k.Hooks=_;k.parse=k;var Mt=k.options,It=k.setOptions,Ct=k.walkTokens,Bt=k.parseInline,Dt=k,qt=R.parse,vt=b.lex;
+
+if(__exports != exports)module.exports = exports;return module.exports}));
+//# sourceMappingURL=marked.umd.js.map
+/* vendor:end */
+</script>
+<script>
+// The pure half of the approvals page: agent-controlled text goes in, a tree of
+// plain objects comes out. The page turns that tree into elements with
+// textContent only, so nothing in here can produce markup. It also runs under
+// node (see render.test.js), which is how the hostile cases are tested.
+//
+// Markdown is split into tokens by marked's lexer (the only part of marked that
+// is used; the HTML-producing entry point is never called) and every token is copied into one of
+// a fixed set of node types. Raw HTML, images and unsafe links never become
+// anything but visible text.
+var SafeMd = (function () {
+  "use strict";
+
+  var LIMITS = {
+    // Markdown is only formatted up to this many characters.
+    formatChars: 24 * 1024,
+    // marked's inline rules are quadratic on a long unbroken paragraph, so a run
+    // of lines that long is shown as exact text instead of being formatted.
+    runChars: 3 * 1024,
+    depth: 12,
+    nodes: 4000,
+    foldLines: 14,
+    foldChars: 1500,
+  };
+
+  // ---- invisible characters
+
+  var SPACES = /^[   -   　]$/;
+  var HIDDEN = /^[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]$/u;
+
+  // hiddenAt says whether the character at text[i] is one a reader cannot see or
+  // cannot tell from a space. Newline, tab and CRLF are ordinary text.
+  function hiddenAt(ch, next) {
+    if (ch === "\n" || ch === "\t") return false;
+    if (ch === "\r") return next !== "\n";
+    return SPACES.test(ch) || HIDDEN.test(ch);
+  }
+
+  function codePoint(ch) {
+    return "U+" + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+  }
+
+  // segments splits text into plain runs ({s}) and hidden characters ({m: "U+202E"}).
+  function segments(text) {
+    var out = [];
+    var run = "";
+    var chars = Array.from(String(text));
+    for (var i = 0; i < chars.length; i++) {
+      if (hiddenAt(chars[i], chars[i + 1])) {
+        if (run) out.push({ s: run });
+        run = "";
+        out.push({ m: codePoint(chars[i]) });
+      } else {
+        run += chars[i];
+      }
+    }
+    if (run) out.push({ s: run });
+    return out;
+  }
+
+  // markVisible is text with every hidden character spelled out.
+  function markVisible(text) {
+    return segments(text).map(function (g) { return g.m ? "⟦" + g.m + "⟧" : g.s; }).join("");
+  }
+
+  // hidden lists each distinct hidden character with how often it occurs.
+  function hidden(text) {
+    var seen = new Map();
+    segments(text).forEach(function (g) { if (g.m) seen.set(g.m, (seen.get(g.m) || 0) + 1); });
+    return Array.from(seen, function (e) { return { cp: e[0], n: e[1] }; });
+  }
+
+  // ---- links
+
+  var SAFE_SCHEMES = ["http", "https", "mailto"];
+
+  function plainHost(h) {
+    return String(h).toLowerCase().replace(/^www\./, "");
+  }
+
+  // linkInfo says where a link really goes. Links are never followed from the
+  // page: it shows this instead.
+  function linkInfo(href, label) {
+    var out = { safe: false, href: String(href || ""), host: "", why: "" };
+    var u;
+    try {
+      u = new URL(out.href);
+    } catch (e) {
+      out.why = "not an absolute link";
+      return out;
+    }
+    var scheme = u.protocol.slice(0, -1).toLowerCase();
+    out.scheme = scheme;
+    out.full = u.href;
+    if (SAFE_SCHEMES.indexOf(scheme) < 0) {
+      out.why = "blocked " + scheme + ": link";
+      return out;
+    }
+    var host = u.hostname;
+    if (scheme === "mailto") {
+      try {
+        host = decodeURIComponent(u.pathname.split("?")[0]);
+      } catch (e) {
+        out.why = "malformed mailto: link";
+        return out;
+      }
+    }
+    out.safe = true;
+    out.host = host;
+    out.idn = out.host.indexOf("xn--") >= 0;
+    out.userinfo = !!(u.username || u.password);
+    out.mismatch = false;
+    var shown = String(label || "").trim();
+    if (/^(https?:\/\/)?([a-z0-9-]+\.)+[a-z]{2,}(?![\w.-])/i.test(shown) && scheme !== "mailto") {
+      try {
+        var lh = new URL(/^https?:\/\//i.test(shown) ? shown : "http://" + shown).hostname;
+        out.mismatch = plainHost(lh) !== plainHost(out.host);
+      } catch (e) {
+        out.mismatch = true;
+      }
+    }
+    return out;
+  }
+
+  function hostOf(href) {
+    try {
+      return new URL(String(href)).hostname;
+    } catch (e) {
+      return "";
+    }
+  }
+
+  // ---- markdown to a tree
+
+  // longRun is true when some run of lines that marked would lex as one
+  // paragraph is longer than LIMITS.runChars. Fences, blank lines and lines that
+  // start a list item, a heading or a table row end a run.
+  function longRun(text) {
+    var run = 0;
+    var fence = null;
+    var lines = text.split("\n");
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var m = /^ {0,3}(`{3,}(?![^\n]*`)|~{3,})/.exec(line);
+      if (fence) {
+        if (new RegExp("^ {0,3}\\" + fence[0] + "{" + fence.length + ",} *$").test(line)) fence = null;
+        continue;
+      }
+      if (m) {
+        fence = m[1];
+        run = 0;
+        continue;
+      }
+      if (/^\s*$/.test(line) || /^ {0,3}([-*+]|\d{1,9}[.)])[ \t]/.test(line) || /^ {0,3}(#|\|)/.test(line)) run = 0;
+      run += line.length + 1;
+      if (run > LIMITS.runChars) return true;
+    }
+    return false;
+  }
+
+  function cleanLang(lang) {
+    var word = String(lang || "").split(/\s/)[0];
+    return /^[\w+#.-]{1,20}$/.test(word) ? word : "";
+  }
+
+  function inlines(tokens, depth, ctx) {
+    var out = [];
+    for (var i = 0; i < (tokens || []).length; i++) {
+      var t = tokens[i];
+      if (++ctx.nodes > LIMITS.nodes) {
+        ctx.cut = true;
+        break;
+      }
+      switch (t.type) {
+        case "text":
+        case "escape":
+          out.push({ t: "s", s: String(t.text) });
+          break;
+        case "strong":
+        case "em":
+        case "del":
+          out.push(depth >= LIMITS.depth
+            ? { t: "s", s: String(t.text) }
+            : { t: t.type === "strong" ? "b" : t.type === "em" ? "i" : "del", c: inlines(t.tokens, depth + 1, ctx) });
+          break;
+        case "codespan":
+          out.push({ t: "code", s: String(t.text) });
+          break;
+        case "br":
+          out.push({ t: "br" });
+          break;
+        case "link":
+          out.push({ t: "a", c: depth >= LIMITS.depth ? [{ t: "s", s: String(t.text) }] : inlines(t.tokens, depth + 1, ctx), link: linkInfo(t.href, t.text) });
+          break;
+        case "image":
+          out.push({ t: "img", alt: String(t.text || ""), host: hostOf(t.href) });
+          break;
+        case "checkbox":
+          break;
+        default:
+          // Inline html, and anything this version of the lexer adds, is shown as
+          // the text it is.
+          out.push({ t: "lit", s: String(t.raw != null ? t.raw : t.text != null ? t.text : "") });
+      }
+    }
+    return out;
+  }
+
+  function blocks(tokens, depth, ctx) {
+    var out = [];
+    for (var i = 0; i < (tokens || []).length; i++) {
+      var t = tokens[i];
+      if (t.type === "space" || t.type === "def" || t.type === "checkbox") continue;
+      if (++ctx.nodes > LIMITS.nodes) {
+        ctx.cut = true;
+        break;
+      }
+      if (depth > LIMITS.depth) {
+        out.push({ t: "lit", s: String(t.raw || t.text || "") });
+        continue;
+      }
+      switch (t.type) {
+        case "heading":
+          out.push({ t: "h", n: Math.min(6, Math.max(1, t.depth | 0)), c: inlines(t.tokens, depth + 1, ctx) });
+          break;
+        case "paragraph":
+        case "text":
+          out.push({ t: "p", c: t.tokens ? inlines(t.tokens, depth + 1, ctx) : [{ t: "s", s: String(t.text) }] });
+          break;
+        case "code":
+          out.push({ t: "code", lang: cleanLang(t.lang), s: String(t.text) });
+          break;
+        case "blockquote":
+          out.push({ t: "quote", c: blocks(t.tokens, depth + 1, ctx) });
+          break;
+        case "list":
+          out.push({
+            t: "list",
+            ordered: !!t.ordered,
+            start: typeof t.start === "number" ? t.start : 1,
+            items: t.items.map(function (it) {
+              return { task: it.task ? !!it.checked : null, c: blocks(it.tokens, depth + 1, ctx) };
+            }),
+          });
+          break;
+        case "table":
+          out.push({
+            t: "table",
+            head: t.header.map(function (c) { return inlines(c.tokens, depth + 1, ctx); }),
+            rows: t.rows.map(function (r) { return r.map(function (c) { return inlines(c.tokens, depth + 1, ctx); }); }),
+          });
+          break;
+        case "hr":
+          out.push({ t: "hr" });
+          break;
+        default:
+          out.push({ t: "lit", s: String(t.raw != null ? t.raw : t.text != null ? t.text : "").replace(/\n+$/, "") });
+      }
+    }
+    return out;
+  }
+
+  // parse turns markdown into a tree, or says why it will not: {ok: false,
+  // reason}. The caller then shows the exact text.
+  function parse(text, lexer) {
+    text = String(text);
+    if (text.length > LIMITS.formatChars) return { ok: false, reason: "too-long" };
+    if (longRun(text)) return { ok: false, reason: "long-paragraph" };
+    var tokens;
+    try {
+      tokens = lexer(text);
+    } catch (e) {
+      return { ok: false, reason: "lexer" };
+    }
+    var ctx = { nodes: 0, cut: false };
+    var tree;
+    try {
+      tree = blocks(tokens, 0, ctx);
+    } catch (e) {
+      return { ok: false, reason: "tree" };
+    }
+    return { ok: true, blocks: tree, cut: ctx.cut };
+  }
+
+  // ---- diffs and json
+
+  function looksLikeDiff(text) {
+    var lines = text.split("\n");
+    var hunk = lines.some(function (l) { return /^@@ -\d/.test(l); });
+    var changed = lines.some(function (l) { return /^[+-]/.test(l); });
+    var headers = lines.some(function (l) { return /^--- /.test(l); }) && lines.some(function (l) { return /^\+\+\+ /.test(l); });
+    return (hunk && changed) || headers || /^diff --git /.test(text);
+  }
+
+  function diffLines(text) {
+    return text.split("\n").map(function (s) {
+      var k = "ctx";
+      if (/^(diff |index |--- |\+\+\+ |\\ |new file|deleted file|similarity|rename |old mode|new mode)/.test(s)) k = "meta";
+      else if (s.indexOf("@@") === 0) k = "hunk";
+      else if (s[0] === "+") k = "add";
+      else if (s[0] === "-") k = "del";
+      return { k: k, s: s };
+    });
+  }
+
+  // jsonTokens colours JSON without parsing it, so cut or broken text still
+  // shows every character. The tokens always concatenate back to the input.
+  function jsonTokens(text) {
+    var re = /"(?:[^"\\\n]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}[\],:]|\s+|[^\s]/y;
+    var out = [];
+    var m;
+    while (re.lastIndex < text.length && (m = re.exec(text)) !== null) {
+      var s = m[0];
+      var k;
+      if (s[0] === '"' && s.length > 1 && s[s.length - 1] === '"') k = /^\s*:/.test(text.slice(re.lastIndex)) ? "key" : "str";
+      else if (/^-?\d/.test(s)) k = "num";
+      else if (/^(true|false|null)$/.test(s)) k = "lit";
+      else if (/^\s+$/.test(s)) k = "ws";
+      else k = "p";
+      out.push({ k: k, s: s });
+    }
+    return out;
+  }
+
+  // ---- what an approval shows
+
+  // A fact or a top-level argument with one of these names is lifted into a
+  // section of its own once it is long or has several lines.
+  var FACT_FIELDS = {
+    body: ["Description", "markdown"], description: ["Description", "markdown"], message: ["Message", "text"],
+    comment: ["Comment", "markdown"], summary: ["Summary", "markdown"],
+  };
+  var ARG_FIELDS = ["body", "description", "comment", "message", "text", "content", "summary", "markdown", "notes", "patch", "diff"];
+  var FLAG_FACTS = ["draft", "force", "protected"];
+
+  function substantial(v) {
+    return typeof v === "string" && (v.length > 120 || v.indexOf("\n") >= 0);
+  }
+
+  function section(id, title, kind, text, from, collapsed) {
+    var lines = text === "" ? 0 : text.split("\n").length;
+    return { id: id, title: title, kind: kind, text: text, from: from, collapsed: !!collapsed, hidden: hidden(text), lines: lines, bytes: text.length };
+  }
+
+  function tierTone(tier) {
+    return tier >= 3 ? "danger" : tier === 2 ? "warn" : "info";
+  }
+
+  // sections is what the page shows for one pending approval: chips, a table of
+  // the short facts, and the long texts as sections of their own. Nothing is
+  // dropped; whatever is lifted out of the table is shown whole as a section.
+  function sections(p) {
+    var chips = [];
+    if (p.tier) chips.push({ text: "tier " + p.tier, tone: tierTone(p.tier), kind: "tier" });
+    if (p.rule) chips.push({ text: "rule: " + p.rule, tone: "info", kind: "rule" });
+    var details = [];
+    var out = [];
+    (p.facts || []).forEach(function (f) {
+      if (FLAG_FACTS.indexOf(f.key) >= 0 && f.value === "true") chips.push({ text: f.key, tone: "warn", kind: "flag" });
+      var lift = Object.prototype.hasOwnProperty.call(FACT_FIELDS, f.key) ? FACT_FIELDS[f.key] : null;
+      if (lift && substantial(f.value)) out.push(section("fact-" + f.key, lift[0], lift[1], f.value, "fact", false));
+      else details.push({ key: f.key, value: f.value });
+    });
+    if (p.arguments) {
+      var parsed;
+      try {
+        parsed = JSON.parse(p.arguments);
+      } catch (e) {
+        parsed = undefined;
+      }
+      var isObject = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed);
+      var lifted = 0;
+      if (isObject) {
+        Object.keys(parsed).forEach(function (k) {
+          var v = parsed[k];
+          if (ARG_FIELDS.indexOf(k) >= 0 && substantial(v)) {
+            var kind = k === "patch" || k === "diff" ? "diff" : "markdown";
+            out.push(section("arg-" + k, k, kind, v, "argument", false));
+            lifted++;
+          } else if (chips.filter(function (c) { return c.kind === "arg"; }).length < 6 && (typeof v === "boolean" || typeof v === "number" || (typeof v === "string" && v.length <= 40 && v.indexOf("\n") < 0))) {
+            chips.push({ text: k + ": " + v, tone: "", kind: "arg" });
+          }
+        });
+      }
+      out.push(section("arguments", lifted ? "Arguments (exact JSON)" : "Arguments", parsed === undefined ? "text" : "json", p.arguments, "arguments", lifted > 0));
+    }
+    return { chips: chips, details: details, sections: out };
+  }
+
+  function shouldFold(text) {
+    return text.length > LIMITS.foldChars || text.split("\n").length > LIMITS.foldLines;
+  }
+
+  return {
+    LIMITS: LIMITS,
+    segments: segments,
+    markVisible: markVisible,
+    hidden: hidden,
+    linkInfo: linkInfo,
+    parse: parse,
+    looksLikeDiff: looksLikeDiff,
+    diffLines: diffLines,
+    jsonTokens: jsonTokens,
+    sections: sections,
+    shouldFold: shouldFold,
+  };
+})();
+
+if (typeof module === "object" && module.exports) module.exports = SafeMd;
+</script>
 <script>
 "use strict";
 
@@ -92,6 +674,12 @@ const BY = {
   "admin-cli": "gatekeeper CLI",
   "session-revoked": "session ended",
   "": "no one",
+};
+const WHY_UNFORMATTED = {
+  "too-long": "This text is too long to format.",
+  "long-paragraph": "A paragraph in this text is too long to format safely.",
+  lexer: "This text could not be parsed as Markdown.",
+  tree: "This text is nested too deeply to format.",
 };
 
 // ---- the bridge: one MessageChannel to the dashboard, requests answered by id.
@@ -155,6 +743,8 @@ let confirming = new Map();  // approval id -> when Approve was clicked
 let busy = new Map();        // approval id -> when a decision was sent
 let errors = new Map();      // approval id -> message
 let reasons = new Map();     // approval id -> typed denial reason (kept across redraws)
+let rawView = new Set();     // "approval/section" shown as exact text
+let unfolded = new Set();    // "approval/section" or "approval/section/…" opened past its fold
 let focusId = null;          // approval id a link asked for
 let focusScrolled = false;
 let lastKey = "";
@@ -166,11 +756,20 @@ function setLink(value) {
   render();
 }
 
-// ---- tiny DOM helpers: text only ever goes in through textContent.
+// ---- tiny DOM helpers. Agent text only ever goes in as text nodes, and every
+// hidden or direction-changing character in it is replaced by a visible marker.
+function put(parent, text) {
+  for (const g of SafeMd.segments(text)) {
+    if (g.m) parent.appendChild(el("span", "mark", "⟦" + g.m + "⟧"));
+    else parent.appendChild(document.createTextNode(g.s));
+  }
+  return parent;
+}
+
 function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
+  if (text !== undefined) put(n, text);
   return n;
 }
 
@@ -199,6 +798,17 @@ function remaining(iso) {
   return "expires in " + Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
 }
 
+function fractionLeft(p) {
+  const total = Date.parse(p.expiresAt) - Date.parse(p.requestedAt);
+  const left = Date.parse(p.expiresAt) - Date.now();
+  if (!(total > 0)) return 0;
+  return Math.max(0, Math.min(1, left / total));
+}
+
+function fmtSize(n) {
+  return n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " KB";
+}
+
 function sessionLabel(id) {
   return id ? (titles.get(id) || id) : "";
 }
@@ -210,6 +820,26 @@ function sessionNode(id, label) {
   });
   b.title = "Open this session";
   return b;
+}
+
+function copyText(text, b) {
+  const done = () => {
+    const was = b.textContent;
+    b.textContent = "Copied";
+    setTimeout(() => { b.textContent = was; }, 1200);
+  };
+  const fallback = () => {
+    const t = document.createElement("textarea");
+    t.value = text;
+    t.style.position = "fixed";
+    t.style.opacity = "0";
+    document.body.appendChild(t);
+    t.select();
+    try { document.execCommand("copy"); done(); } catch (e) { b.textContent = "Copy failed"; }
+    t.remove();
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+  else fallback();
 }
 
 // ---- actions
@@ -234,37 +864,302 @@ function deny(p) {
   decide("approval.deny", reason ? { id: p.id, reason } : { id: p.id }, p.id);
 }
 
+// ---- markdown tree to elements
+
+function inl(nodes, parent) {
+  for (const n of nodes) {
+    switch (n.t) {
+      case "s": put(parent, n.s); break;
+      case "b": parent.appendChild(inl(n.c, el("strong"))); break;
+      case "i": parent.appendChild(inl(n.c, el("em"))); break;
+      case "del": parent.appendChild(inl(n.c, el("del"))); break;
+      case "code": parent.appendChild(el("code", "", n.s)); break;
+      case "br": parent.appendChild(el("br")); break;
+      case "lit": parent.appendChild(el("span", "rawhtml", n.s)); break;
+      case "img": parent.appendChild(el("span", "img", "image not loaded: " + (n.alt || "(no description)") + (n.host ? " (" + n.host + ")" : ""))); break;
+      case "a": parent.appendChild(linkNode(n)); break;
+    }
+  }
+  return parent;
+}
+
+// Links are never followed: the sandbox cannot open them anyway. The page shows
+// where one really goes and lets the reader reveal and copy the full address.
+function linkNode(n) {
+  const l = n.link;
+  const flags = [];
+  if (!l.safe) flags.push(l.why);
+  else {
+    if (l.mismatch) flags.push("text names another site");
+    if (l.userinfo) flags.push("has a user@ part");
+    if (l.idn) flags.push("punycode host");
+  }
+  const wrap = el("span", "lnk" + (flags.length ? " bad" : ""));
+  const b = el("button");
+  b.type = "button";
+  b.title = "Show where this link goes: " + SafeMd.markVisible(l.full || l.href);
+  inl(n.c, b);
+  const host = el("span", "host", (flags.length ? "⚠ " : "") + (l.safe ? "→ " + l.host : "") + (flags.length ? (l.safe ? " · " : "") + flags.join(", ") : ""));
+  const full = el("code", "full", l.full || l.href || "(empty)");
+  full.hidden = true;
+  b.addEventListener("click", () => { full.hidden = !full.hidden; });
+  wrap.append(b, host, full);
+  return wrap;
+}
+
+function codeBlock(n) {
+  const pre = el("pre");
+  const ph = el("div", "ph");
+  ph.appendChild(el("span", "", n.lang || "code"));
+  const cp = el("button", "iconbtn", "Copy");
+  cp.type = "button";
+  cp.addEventListener("click", () => copyText(n.s, cp));
+  ph.appendChild(cp);
+  const code = el("code");
+  const lines = n.s.split("\n");
+  const kinds = n.lang === "diff" || n.lang === "patch" ? SafeMd.diffLines(n.s).map((l) => " d-" + l.k) : [];
+  if (lines.length > 1500) put(code, n.s);
+  else lines.forEach((line, i) => {
+    const row = el("span", "line" + (kinds[i] || ""));
+    row.appendChild(el("span", "ln", String(i + 1)));
+    put(row, line);
+    code.appendChild(row);
+  });
+  pre.append(ph, code);
+  return pre;
+}
+
+function blk(nodes, parent) {
+  for (const n of nodes) {
+    switch (n.t) {
+      case "h": parent.appendChild(inl(n.c, el("h" + n.n))); break;
+      case "p": parent.appendChild(inl(n.c, el("p"))); break;
+      case "code": parent.appendChild(codeBlock(n)); break;
+      case "quote": parent.appendChild(blk(n.c, el("blockquote"))); break;
+      case "hr": parent.appendChild(el("hr")); break;
+      case "lit": parent.appendChild(el("div", "rawhtml", n.s)); break;
+      case "list": {
+        const list = el(n.ordered ? "ol" : "ul");
+        if (n.ordered && n.start !== 1) list.setAttribute("start", String(n.start | 0));
+        for (const it of n.items) {
+          const li = el("li", it.task === null ? "" : "task");
+          if (it.task !== null) {
+            const box = el("input");
+            box.type = "checkbox";
+            box.checked = it.task;
+            box.disabled = true;
+            box.setAttribute("aria-label", it.task ? "done" : "open");
+            li.appendChild(box);
+          }
+          blk(it.c, li);
+          list.appendChild(li);
+        }
+        parent.appendChild(list);
+        break;
+      }
+      case "table": {
+        const wrap = el("div", "tablewrap");
+        const t = el("table");
+        const head = el("tr");
+        for (const c of n.head) head.appendChild(inl(c, el("th")));
+        t.appendChild(head);
+        for (const r of n.rows) {
+          const tr = el("tr");
+          for (const c of r) tr.appendChild(inl(c, el("td")));
+          t.appendChild(tr);
+        }
+        wrap.appendChild(t);
+        parent.appendChild(wrap);
+        break;
+      }
+    }
+  }
+  return parent;
+}
+
+// ---- sections
+
+function plainLines(text) {
+  const pre = el("pre", "plain");
+  put(pre, text);
+  return pre;
+}
+
+function diffView(text) {
+  const pre = el("pre", "plain");
+  for (const l of SafeMd.diffLines(text)) {
+    pre.appendChild(put(el("span", "line d-" + l.k), l.s + "\n"));
+  }
+  return pre;
+}
+
+function jsonView(text) {
+  const pre = el("pre", "plain");
+  const cls = { key: "jk", str: "js", num: "jn", lit: "jl" };
+  for (const t of SafeMd.jsonTokens(text)) {
+    if (cls[t.k]) pre.appendChild(put(el("span", cls[t.k]), t.s));
+    else put(pre, t.s);
+  }
+  return pre;
+}
+
+// content is the body of a section in the rendered or the raw view, with a
+// notice when the text could not be formatted.
+function content(s, raw) {
+  const holder = el("div");
+  if (raw) {
+    holder.appendChild(plainLines(s.text));
+    return holder;
+  }
+  if (s.kind === "markdown") {
+    const tree = SafeMd.parse(s.text, marked.lexer);
+    if (!tree.ok) {
+      holder.appendChild(el("p", "sub", WHY_UNFORMATTED[tree.reason] + " Showing the exact text."));
+      holder.appendChild(plainLines(s.text));
+      return holder;
+    }
+    const md = el("div", "md");
+    blk(tree.blocks, md);
+    holder.appendChild(md);
+    if (tree.cut) holder.appendChild(el("p", "sub", "Formatting stopped early because of the amount of text. Raw shows all of it."));
+  } else if (s.kind === "diff") holder.appendChild(diffView(s.text));
+  else if (s.kind === "json") holder.appendChild(jsonView(s.text));
+  else holder.appendChild(plainLines(s.text));
+  return holder;
+}
+
+function sectionNode(p, s) {
+  const key = p.id + "/" + s.id;
+  const raw = rawView.has(key);
+  const sec = el("section", "sec");
+  sec.setAttribute("aria-label", s.title);
+  const sh = el("div", "sh");
+  sh.appendChild(el("span", "label", s.title));
+  sh.appendChild(chip({ markdown: "markdown", diff: "diff", json: "JSON", text: "text" }[s.kind] || s.kind));
+  sh.appendChild(chip(fmtSize(s.bytes) + " · " + s.lines + (s.lines === 1 ? " line" : " lines")));
+  if (s.hidden.length) sh.appendChild(chip(s.hidden.reduce((a, h) => a + h.n, 0) + " hidden characters", "danger"));
+  const seg = el("span", "seg");
+  seg.setAttribute("role", "group");
+  seg.setAttribute("aria-label", "View of " + s.title);
+  for (const [label, wantRaw] of [["Rendered", false], ["Raw", true]]) {
+    const b = button(label, "", () => {
+      if (wantRaw) rawView.add(key); else rawView.delete(key);
+      render(true);
+    });
+    b.setAttribute("aria-pressed", String(raw === wantRaw));
+    seg.appendChild(b);
+  }
+  sh.appendChild(seg);
+  const cp = el("button", "iconbtn", "Copy");
+  cp.type = "button";
+  cp.title = "Copy the exact text";
+  cp.addEventListener("click", () => copyText(s.text, cp));
+  sh.appendChild(cp);
+  sec.appendChild(sh);
+  if (s.hidden.length) {
+    sec.appendChild(el("p", "note danger", "This text contains invisible or direction-changing characters. The Raw view shows every one of them."));
+  }
+
+  if (s.collapsed && !unfolded.has(key)) {
+    const open = button("Show the exact JSON (" + fmtSize(s.bytes) + ")", "showall", () => { unfolded.add(key); render(true); });
+    open.setAttribute("aria-expanded", "false");
+    sec.appendChild(open);
+    return sec;
+  }
+  const body = el("div", "body");
+  const folded = SafeMd.shouldFold(s.text) && !unfolded.has(key);
+  const inner = content(s, raw);
+  if (folded) inner.classList.add("clip");
+  body.appendChild(inner);
+  sec.appendChild(body);
+  if (folded || (SafeMd.shouldFold(s.text) && unfolded.has(key))) {
+    const toggle = button(folded ? "Show all " + s.lines + " lines" : "Show less", "showall", () => {
+      if (folded) unfolded.add(key); else unfolded.delete(key);
+      render(true);
+    });
+    toggle.setAttribute("aria-expanded", String(!folded));
+    sec.appendChild(toggle);
+  }
+  return sec;
+}
+
+function detailsNode(p, rows) {
+  const sec = el("section", "sec");
+  sec.setAttribute("aria-label", "Details");
+  const sh = el("div", "sh");
+  sh.appendChild(el("span", "label", "Details"));
+  sec.appendChild(sh);
+  const body = el("div", "body");
+  const dl = el("dl", "kv");
+  rows.forEach((r, i) => {
+    const key = p.id + "/row-" + i;
+    const long = r.value.length > 300 && !unfolded.has(key);
+    dl.appendChild(el("dt", "", r.key));
+    const dd = el("dd", long ? "long" : "", r.value);
+    dl.appendChild(dd);
+    if (r.value.length > 300) {
+      dl.appendChild(el("dt"));
+      const more = button(long ? "Show all" : "Show less", "link", () => {
+        if (long) unfolded.add(key); else unfolded.delete(key);
+        render(true);
+      });
+      more.setAttribute("aria-expanded", String(!long));
+      const cell = el("dd");
+      cell.appendChild(more);
+      dl.appendChild(cell);
+    }
+  });
+  body.appendChild(dl);
+  sec.appendChild(body);
+  return sec;
+}
+
 // ---- rendering
 function card(p, canDecide) {
-  const c = el("div", "card" + (p.id === focusId ? " focus" : ""));
+  const c = el("article", "card" + (p.id === focusId ? " focus" : ""));
   c.dataset.id = p.id;
+  const view = SafeMd.sections(p);
 
+  const head = el("div", "head");
   const top = el("div", "row");
   top.appendChild(el("span", "tool", p.tool));
+  for (const ch of view.chips.filter((x) => x.kind !== "arg")) top.appendChild(chip(ch.text, ch.tone));
+  if (p.id === focusId) top.appendChild(chip("opened from a link", "info"));
+  top.appendChild(el("span", "grow"));
   top.appendChild(sessionNode(p.session, p.label));
-  if (p.rule) top.appendChild(chip("rule: " + p.rule, "info"));
-  c.appendChild(top);
-
-  const when = el("div", "meta-line");
+  head.appendChild(top);
+  head.appendChild(el("div", "summary", p.summary || p.tool));
+  const args = view.chips.filter((x) => x.kind === "arg");
+  if (args.length) {
+    const r = el("div", "row args");
+    for (const a of args) r.appendChild(chip(a.text, a.tone));
+    head.appendChild(r);
+  }
+  const bar = el("div", "expiry");
+  const fill = el("i");
+  fill.dataset.bar = p.id;
+  fill.style.width = Math.round(fractionLeft(p) * 100) + "%";
+  bar.appendChild(fill);
+  head.appendChild(bar);
+  const when = el("div", "sub");
   when.appendChild(document.createTextNode("asked " + fmtTime(p.requestedAt) + " · "));
   const left = el("span", "expires", remaining(p.expiresAt));
   left.dataset.expires = p.expiresAt;
   when.appendChild(left);
-  c.appendChild(when);
+  head.appendChild(when);
+  c.appendChild(head);
 
-  if (p.arguments) {
-    c.appendChild(el("div", "label", "Arguments"));
-    c.appendChild(el("pre", "args", p.arguments));
-  }
-  if (p.facts && p.facts.length) {
-    c.appendChild(el("div", "label", "Details"));
-    for (const f of p.facts) {
-      const r = el("div", "fact");
-      r.appendChild(el("span", "k", f.key));
-      r.appendChild(el("span", "v", f.value));
-      c.appendChild(r);
-    }
-  }
+  // Sections warn about their own text; this covers the rest of the card.
+  const outside = [p.summary, p.tool, p.label, ...view.details.map((d) => d.key + d.value), ...view.chips.map((x) => x.text)].join("\n");
+  if (SafeMd.hidden(outside).length) c.appendChild(el("p", "note danger", "The summary or details contain invisible or direction-changing characters. They are shown as ⟦U+XXXX⟧ markers."));
+
+  const secs = el("div", "sections");
+  const fromFacts = view.sections.filter((s) => s.from === "fact");
+  const rest = view.sections.filter((s) => s.from !== "fact");
+  for (const s of fromFacts) secs.appendChild(sectionNode(p, s));
+  if (view.details.length) secs.appendChild(detailsNode(p, view.details));
+  for (const s of rest) secs.appendChild(sectionNode(p, s));
+  c.appendChild(secs);
 
   const isBusy = busy.has(p.id);
   const actions = el("div", "actions");
@@ -272,49 +1167,55 @@ function card(p, canDecide) {
     actions.appendChild(el("span", "banner warn", "Part of this call is too long to show in full here, so it cannot be approved from this page. Deny it, or decide on gatekeeper's own approval page or CLI."));
   }
   if (!canDecide) {
-    c.appendChild(actions);
+    if (actions.childNodes.length) c.appendChild(actions);
     return c;
   }
   if (!p.truncated) {
     if (confirming.has(p.id)) {
-      actions.appendChild(button("Confirm approve", "primary", () => approve(p), isBusy));
-      actions.appendChild(button("Cancel", "", () => { confirming.delete(p.id); render(true); }, isBusy));
+      actions.appendChild(button("Confirm approve", "btn primary", () => approve(p), isBusy));
+      actions.appendChild(button("Cancel", "btn", () => { confirming.delete(p.id); render(true); }, isBusy));
     } else {
-      actions.appendChild(button("Approve…", "", () => { confirming.set(p.id, Date.now()); render(true); }, isBusy));
+      actions.appendChild(button("Approve…", "btn", () => { confirming.set(p.id, Date.now()); render(true); }, isBusy));
     }
   }
   const input = el("input", "reason");
   input.type = "text";
   input.maxLength = 200;
   input.placeholder = "Reason shown to the agent (optional)";
+  input.setAttribute("aria-label", "Reason shown to the agent");
   input.value = reasons.get(p.id) || "";
   input.dataset.key = "reason-" + p.id;
   input.addEventListener("input", () => reasons.set(p.id, input.value));
   actions.appendChild(input);
-  actions.appendChild(button("Deny", "danger", () => deny(p), isBusy));
-  if (isBusy) actions.appendChild(el("span", "meta-line", "waiting for gatekeeper…"));
+  actions.appendChild(button("Deny", "btn danger", () => deny(p), isBusy));
+  if (isBusy) actions.appendChild(el("span", "sub", "waiting for gatekeeper…"));
   if (errors.has(p.id)) actions.appendChild(el("span", "err", errors.get(p.id)));
   c.appendChild(actions);
   return c;
 }
 
+function outcomeChip(d) {
+  const tone = { approved: "success", denied: "danger", timeout: "warn", canceled: "warn" }[d.outcome] || "";
+  const label = { gone: "decided while away", timeout: "expired" }[d.outcome] || d.outcome;
+  return chip(label, tone);
+}
+
 function historyTable(rows) {
-  const t = el("table");
+  const t = el("table", "hist");
   const head = el("tr");
-  for (const h of ["When", "Tool", "Session", "Outcome", "By", "Reason"]) head.appendChild(el("th", "", h));
+  for (const [h, cls] of [["When", ""], ["Tool", ""], ["Session", "hide-sm"], ["Outcome", ""], ["By", "hide-sm"], ["Reason", ""]]) head.appendChild(el("th", cls, h));
   t.appendChild(head);
   for (const d of rows) {
     const tr = el("tr", d.id === focusId ? "focus" : "");
     tr.appendChild(el("td", "", fmtTime(d.at)));
-    tr.appendChild(el("td", "tool", d.tool || "(unknown)"));
-    const s = el("td");
+    tr.appendChild(el("td", "mono", d.tool || "(unknown)"));
+    const s = el("td", "hide-sm");
     s.appendChild(sessionNode(d.session, ""));
     tr.appendChild(s);
-    const tone = { approved: "success", denied: "danger", timeout: "warn" }[d.outcome] || "";
     const o = el("td");
-    o.appendChild(chip(d.outcome === "gone" ? "decided while away" : d.outcome, tone));
+    o.appendChild(outcomeChip(d));
     tr.appendChild(o);
-    tr.appendChild(el("td", "", d.channel in BY ? BY[d.channel] : d.channel));
+    tr.appendChild(el("td", "hide-sm", d.channel in BY ? BY[d.channel] : d.channel));
     tr.appendChild(el("td", "", d.reason || ""));
     t.appendChild(tr);
   }
@@ -323,7 +1224,7 @@ function historyTable(rows) {
 
 function render(force) {
   if (!state) return;
-  const key = JSON.stringify([state, [...confirming.keys()], [...busy.keys()], [...errors], ctx, focusId, [...titles]]);
+  const key = JSON.stringify([state, [...confirming.keys()], [...busy.keys()], [...errors], ctx, focusId, [...titles], [...rawView], [...unfolded]]);
   if (!force && key === lastKey) return;
   lastKey = key;
 
@@ -336,21 +1237,36 @@ function render(force) {
   notice.replaceChildren();
   if (!state.connected) notice.appendChild(el("div", "banner danger", "Cannot reach gatekeeper, so what is waiting is not shown and nothing can be decided here. Use the phone page or the gatekeeper CLI."));
   else if (ctx.readOnly || ctx.cityhall) notice.appendChild(el("div", "banner warn", "The dashboard is read-only: you can look, but not decide."));
+  if (focusId && !state.pending.some((p) => p.id === focusId) && !state.history.some((d) => d.id === focusId)) {
+    notice.appendChild(el("div", "banner info", "The approval this link points to is no longer waiting and is not in the recent decisions."));
+  }
 
   const canDecide = state.connected && !ctx.readOnly && !ctx.cityhall;
-  document.getElementById("count").textContent = state.pending.length ? "(" + state.pending.length + (state.more ? "+" + state.more : "") + ")" : "";
+  const count = document.getElementById("count");
+  count.textContent = state.pending.length + (state.more ? "+" + state.more : "");
+  count.hidden = !state.pending.length;
   const cards = document.getElementById("cards");
   cards.replaceChildren();
   if (!state.pending.length) cards.appendChild(el("div", "empty", state.connected ? "Nothing is waiting." : ""));
-  for (const p of state.pending) cards.appendChild(card(p, canDecide));
+  for (const p of state.pending) {
+    // One call that cannot be drawn must not take the others down with it.
+    try {
+      cards.appendChild(card(p, canDecide));
+    } catch (e) {
+      cards.appendChild(el("div", "banner warn", "Approval " + String(p && p.id) + " could not be displayed. Decide it on the phone page or the gatekeeper CLI."));
+    }
+  }
   const more = document.getElementById("more");
   more.replaceChildren();
   if (state.more) more.appendChild(el("div", "banner warn", state.more + " more waiting that do not fit here. Decide these on the phone page or the gatekeeper CLI."));
 
   const history = document.getElementById("history");
   history.replaceChildren();
-  if (state.history.length) history.appendChild(historyTable(state.history));
-  else history.appendChild(el("div", "empty", "Nothing decided yet."));
+  if (state.history.length) {
+    const wrap = el("div", "card histcard");
+    wrap.appendChild(historyTable(state.history));
+    history.appendChild(wrap);
+  } else history.appendChild(el("div", "empty", "Nothing decided yet."));
 
   document.getElementById("meta").textContent = "updated " + new Date().toLocaleTimeString();
 
@@ -369,6 +1285,12 @@ function render(force) {
 
 function tickCountdowns() {
   for (const n of document.querySelectorAll("[data-expires]")) n.textContent = remaining(n.dataset.expires);
+  if (state) {
+    for (const p of state.pending) {
+      const fill = document.querySelector('i[data-bar="' + p.id + '"]');
+      if (fill) fill.style.width = Math.round(fractionLeft(p) * 100) + "%";
+    }
+  }
   const now = Date.now();
   let changed = false;
   for (const [id, at] of confirming) if (now - at > CONFIRM_MS) { confirming.delete(id); changed = true; }
@@ -396,6 +1318,7 @@ async function refresh() {
     for (const id of [...busy.keys()]) if (!stillPending.has(id)) busy.delete(id);
     for (const id of [...confirming.keys()]) if (!stillPending.has(id)) confirming.delete(id);
     for (const id of [...reasons.keys()]) if (!stillPending.has(id)) reasons.delete(id);
+    for (const set of [rawView, unfolded]) for (const k of [...set]) if (!stillPending.has(k.split("/")[0])) set.delete(k);
     state = next;
     render();
   } catch (e) {

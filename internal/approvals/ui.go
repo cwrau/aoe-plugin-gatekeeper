@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -121,7 +122,7 @@ func Toast(it Item, sessionTitle string) map[string]any {
 	}
 	out := map[string]any{
 		"title": "Approval needed", "tone": "warn",
-		"body": clip(who+": "+it.Tool, 200),
+		"body": clip(who+": "+Summary(it), 200),
 	}
 	if it.Session != "" {
 		out["session_id"] = it.Session
@@ -177,6 +178,9 @@ func action(label, method, id string, extra map[string]any) map[string]any {
 // since the user would be approving what they did not see.
 func paneItem(it Item, armed bool, now time.Time, argBytes int) map[string]any {
 	var children []any
+	if s := Summary(it); s != it.Tool {
+		children = append(children, map[string]any{"kind": "note", "text": s})
+	}
 	if it.Rule != "" {
 		children = append(children, map[string]any{"kind": "row", "label": "rule", "value": clip(it.Rule, 80)})
 	}
@@ -260,12 +264,14 @@ func SessionPane(items []Item, armed func(id string) bool, now time.Time) map[st
 // PageItem and PageDecision are the page's view of an approval and of a
 // finished one. The page renders them with textContent only.
 type PageItem struct {
-	ID        string `json:"id"`
-	Session   string `json:"session"`
-	Label     string `json:"label"`
-	Tool      string `json:"tool"`
-	Server    string `json:"server"`
-	Name      string `json:"name"`
+	ID      string `json:"id"`
+	Session string `json:"session"`
+	Label   string `json:"label"`
+	Tool    string `json:"tool"`
+	Server  string `json:"server"`
+	Name    string `json:"name"`
+	// Summary is one plain line saying what the call does.
+	Summary   string `json:"summary"`
 	Arguments string `json:"arguments"`
 	// Truncated means what the page shows is not the whole call (a long value
 	// was cut by the store or to fit the payload), so it cannot be approved.
@@ -311,7 +317,7 @@ func rfc(t time.Time) string {
 
 func pageItem(it Item, argBytes int) PageItem {
 	p := PageItem{
-		ID: it.ID, Session: it.Session, Label: it.Label, Tool: it.Tool, Server: it.Server, Name: it.Name,
+		ID: it.ID, Session: it.Session, Label: it.Label, Tool: it.Tool, Server: it.Server, Name: it.Name, Summary: Summary(it),
 		Arguments: it.Arguments, Rule: it.Rule, Tier: it.Tier, RequestedAt: rfc(it.RequestedAt), ExpiresAt: rfc(it.ExpiresAt),
 		Facts: make([]PageFact, 0, len(it.Facts)), Truncated: it.Incomplete,
 	}
@@ -351,4 +357,104 @@ func PageState(items []Item, history []Decision, connected bool, now time.Time) 
 		break
 	}
 	return st
+}
+
+// summaryRunes bounds Summary so it stays a label, not a document.
+const summaryRunes = 240
+
+// Per-piece bounds for agent-controlled text in a Summary, so one long value
+// cannot crowd out the rest of the label.
+const (
+	targetRunes = 60  // repo, branch, remote
+	textRunes   = 100 // title, commit subject
+)
+
+// oneLine folds every line break and control character into a space, so an
+// agent-controlled value cannot start a second line of a plain-text label. Other
+// characters that draw nothing or reorder text (zero-width, bidi, tag, private
+// use, unassigned, non-ASCII spaces) become a visible ⟦U+XXXX⟧ marker, because a
+// toast or pane shows plain text and would carry them unseen.
+func oneLine(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r < ' ' || r == 0x7f || r == 0x85 || unicode.In(r, unicode.Zl, unicode.Zp):
+			b.WriteByte(' ')
+		case r != ' ' && (!unicode.IsGraphic(r) || unicode.Is(unicode.Zs, r)):
+			fmt.Fprintf(&b, "⟦U+%04X⟧", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+func (it Item) fact(key string) string {
+	for _, f := range it.Facts {
+		if f.Key == key {
+			return f.Value
+		}
+	}
+	return ""
+}
+
+// firstOf is the first non-empty fact among keys, as one line.
+func (it Item) firstOf(keys ...string) string {
+	for _, k := range keys {
+		if v := oneLine(it.fact(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// Summary is one plain line saying what an approval would do. It is built from
+// gatekeeper's facts and is never markdown; the page and the toast show it as
+// text.
+func Summary(it Item) string {
+	target := func(keys ...string) string { return clip(it.firstOf(keys...), targetRunes) }
+	repo := target("repo", "repo_path")
+	remote := target("remote")
+	inRemote := func(s string) string {
+		if remote != "" {
+			return s + " (" + remote + ")"
+		}
+		return s
+	}
+	var s string
+	switch {
+	case it.Server != "" || it.Name != "":
+		s = oneLine(it.Server + " · " + it.Name)
+	case it.Tool == "git_commit":
+		s = "Commit"
+		if repo != "" {
+			s += " in " + repo
+		}
+		if first, _, _ := strings.Cut(strings.TrimSpace(it.fact("message")), "\n"); oneLine(first) != "" {
+			s += ": " + clip(oneLine(first), textRunes)
+		}
+	case it.Tool == "pr_create":
+		// Where it goes comes first, the agent's own words last, so they can
+		// neither push the target out of the label nor pose as it.
+		s = "Open PR"
+		if head, base := target("head"), target("base"); head != "" && base != "" {
+			s += " " + head + " → " + base
+		}
+		s = inRemote(s)
+		if t := clip(it.firstOf("title"), textRunes); t != "" {
+			s += `: "` + t + `"`
+		}
+	case it.Tool == "pr_merge":
+		s = "Merge PR"
+		if n := target("number"); n != "" {
+			s += " #" + n
+		}
+		if m := target("method"); m != "" {
+			s += " with " + m
+		}
+		s = inRemote(s)
+	default:
+		s = oneLine(it.Tool)
+	}
+	return clip(s, summaryRunes)
 }

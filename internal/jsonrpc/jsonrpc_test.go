@@ -449,3 +449,35 @@ func TestHandlerSeesHostRequestID(t *testing.T) {
 		t.Fatal("handler did not run")
 	}
 }
+
+// Two clicks that arrive one after the other (Arm, then Approve) must reach the
+// service in that order. Plain OnNotify handlers each get a goroutine, so they
+// can swap; an ordered handler runs on the read loop in arrival order.
+func TestOrderedNotificationsArriveInOrder(t *testing.T) {
+	const n = 500
+	var mu sync.Mutex
+	var seen []int
+	c := NewConn(&lockedBuf{})
+	c.OnNotifyOrdered("approval.arm", func(p json.RawMessage) {
+		var v struct{ N int }
+		_ = json.Unmarshal(p, &v)
+		mu.Lock()
+		seen = append(seen, v.N)
+		mu.Unlock()
+	})
+	var in strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&in, `{"jsonrpc":"2.0","method":"approval.arm","params":{"N":%d}}`+"\n", i)
+	}
+	_ = c.Serve(context.Background(), strings.NewReader(in.String()))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != n {
+		t.Fatalf("handled %d of %d notifications by the time Serve returned", len(seen), n)
+	}
+	for i, v := range seen {
+		if v != i {
+			t.Fatalf("notification %d was handled at position %d", v, i)
+		}
+	}
+}

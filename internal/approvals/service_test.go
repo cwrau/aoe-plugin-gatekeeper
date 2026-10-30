@@ -240,7 +240,7 @@ func TestSnapshotPushesEverySurface(t *testing.T) {
 		t.Fatalf("session pane: %+v", pane)
 	}
 	toast := h.find("ui.notify", "", "")
-	if len(toast) != 1 || toast[0].Params["body"] != "Refactor billing: mcp:ha/ha_restart" || toast[0].Params["session_id"] != "sess-a" {
+	if len(toast) != 1 || toast[0].Params["body"] != "Refactor billing: ha · ha_restart" || toast[0].Params["session_id"] != "sess-a" {
 		t.Fatalf("toast: %+v", toast)
 	}
 }
@@ -622,7 +622,7 @@ func TestToastTitleComesFromAnyAgentsSessionRow(t *testing.T) {
 		s.feed("snapshot", "1", oneAoE)
 		waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
 		toasts := h.find("ui.notify", "", "")
-		if len(toasts) != 1 || toasts[0].Params["body"] != "Refactor billing: mcp:ha/ha_restart" {
+		if len(toasts) != 1 || toasts[0].Params["body"] != "Refactor billing: ha · ha_restart" {
 			t.Fatalf("agent %s: %+v", agent, toasts)
 		}
 	}

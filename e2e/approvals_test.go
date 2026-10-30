@@ -113,7 +113,7 @@ func TestApprovalsThroughAoE(t *testing.T) {
 		return c.Method == "ui.state.set" && c.Params["slot"] == "row-badge" && c.Params["session_id"] == sessionID
 	})
 	toast := w.awaitUIFrom(t, m, "the toast", func(c uiCall) bool { return c.Method == "ui.notify" })
-	if toast.Params["body"] != "Refactor billing: mcp:fixture/env_probe" || toast.Params["session_id"] != sessionID {
+	if toast.Params["body"] != "Refactor billing: fixture · env_probe" || toast.Params["session_id"] != sessionID {
 		t.Errorf("toast %v", toast.Params)
 	}
 	// Clicking the toast opens the Approvals page on this approval.

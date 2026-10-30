@@ -39,7 +39,7 @@ func newService(conn *jsonrpc.Conn, tokens service.TokenStore, getenv func(strin
 // .deny, .refresh) AoE forwards from the dashboard, and returns the approvals
 // service, which the caller starts with Run: it follows gatekeeper's event
 // stream and keeps the UI in step.
-func wire(ctx context.Context, conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) *approvals.Service {
+func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) *approvals.Service {
 	store := tokens.New(conn.Call)
 	conn.Handle("mcp.rewrite", newService(conn, store, getenv, logger).Rewrite)
 	proxy.New(store, func(ctx context.Context) (string, error) { return loadMCPURL(ctx, conn.Call) }).Register(conn)
@@ -52,7 +52,7 @@ func wire(ctx context.Context, conn *jsonrpc.Conn, getenv func(string) string, l
 		return approvals.NewGatekeeper(gkclient.New(sock)), nil
 	}, logger)
 	for _, method := range []string{approvals.MethodArm, approvals.MethodDisarm, approvals.MethodApprove, approvals.MethodDeny, approvals.MethodRefresh} {
-		conn.OnNotify(method, func(params json.RawMessage) { svc.Submit(method, params) })
+		conn.OnNotifyOrdered(method, func(params json.RawMessage) { svc.Submit(method, params) })
 	}
 	return svc
 }
@@ -65,7 +65,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	conn := jsonrpc.NewConn(os.Stdout)
-	go wire(ctx, conn, os.Getenv, logger).Run(ctx)
+	go wire(conn, os.Getenv, logger).Run(ctx)
 
 	err := conn.Serve(ctx, os.Stdin)
 	if err != nil {

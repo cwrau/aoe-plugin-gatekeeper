@@ -46,6 +46,7 @@ type Conn struct {
 	pending  map[int]chan envelope
 	handlers map[string]Handler
 	notifies map[string]func(json.RawMessage)
+	ordered  map[string]func(json.RawMessage)
 
 	closed    chan struct{}
 	closeOnce sync.Once
@@ -60,6 +61,7 @@ func NewConn(out io.Writer) *Conn {
 		pending:  map[int]chan envelope{},
 		handlers: map[string]Handler{},
 		notifies: map[string]func(json.RawMessage){},
+		ordered:  map[string]func(json.RawMessage){},
 		closed:   make(chan struct{}),
 	}
 }
@@ -75,6 +77,15 @@ func (c *Conn) Handle(method string, h Handler) {
 func (c *Conn) OnNotify(method string, f func(json.RawMessage)) {
 	c.mu.Lock()
 	c.notifies[method] = f
+	c.mu.Unlock()
+}
+
+// OnNotifyOrdered registers a notification handler that runs on the read loop,
+// so notifications of this method are handled in the order they arrived. It must
+// return quickly (hand the work to a queue); anything slow belongs in OnNotify.
+func (c *Conn) OnNotifyOrdered(method string, f func(json.RawMessage)) {
+	c.mu.Lock()
+	c.ordered[method] = f
 	c.mu.Unlock()
 }
 
@@ -238,9 +249,16 @@ func (c *Conn) Serve(ctx context.Context, in io.Reader) error {
 			}(env)
 		case env.Method != "":
 			c.mu.Lock()
-			f := c.notifies[env.Method]
+			f, inline := c.ordered[env.Method]
+			if !inline {
+				f = c.notifies[env.Method]
+			}
 			c.mu.Unlock()
-			if f != nil {
+			switch {
+			case f == nil:
+			case inline:
+				f(env.Params)
+			default:
 				go f(env.Params)
 			}
 		}

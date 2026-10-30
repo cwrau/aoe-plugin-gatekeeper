@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 )
 
 func item(id string) Item {
@@ -85,7 +86,7 @@ func TestSessionBadgeTooltipIsBounded(t *testing.T) {
 
 func TestToastNamesSessionAndTool(t *testing.T) {
 	got := Toast(item("a1"), "Refactor billing")
-	want := `{"body":"Refactor billing: mcp:ha/ha_restart","link":{"page":"approvals","value":"a1"},"session_id":"sess-a","title":"Approval needed","tone":"warn"}`
+	want := `{"body":"Refactor billing: ha · ha_restart","link":{"page":"approvals","value":"a1"},"session_id":"sess-a","title":"Approval needed","tone":"warn"}`
 	if asJSON(t, got) != want {
 		t.Fatalf("got  %s\nwant %s", asJSON(t, got), want)
 	}
@@ -104,13 +105,13 @@ func TestToastLinkOnlyCarriesAValueAoEAccepts(t *testing.T) {
 }
 
 func TestToastFallsBackToTheSessionIDAndOmitsAForeignSession(t *testing.T) {
-	if got := Toast(item("a1"), ""); got["body"] != "sess-a: mcp:ha/ha_restart" {
+	if got := Toast(item("a1"), ""); got["body"] != "sess-a: ha · ha_restart" {
 		t.Fatalf("%v", got)
 	}
 	foreign := item("a1")
 	foreign.Session, foreign.Label = "", "other-tool"
 	got := Toast(foreign, "")
-	if _, has := got["session_id"]; has || got["body"] != "other-tool: mcp:ha/ha_restart" {
+	if _, has := got["session_id"]; has || got["body"] != "other-tool: ha · ha_restart" {
 		t.Fatalf("%v", got)
 	}
 }
@@ -351,5 +352,96 @@ func TestSessionPaneOffersNoApproveForAnIncompleteItem(t *testing.T) {
 	acts := actions(t, SessionPane([]Item{it}, func(string) bool { return true }, t0))
 	if acts[MethodArm] != nil || acts[MethodApprove] != nil || acts[MethodDeny] == nil {
 		t.Fatalf("an item the store cut must leave only Deny, armed or not: %v", acts)
+	}
+}
+
+func withFacts(it Item, tool string, kv ...string) Item {
+	it.Tool, it.Server, it.Name, it.Arguments, it.Facts = tool, "", "", "", nil
+	for i := 0; i < len(kv); i += 2 {
+		it.Facts = append(it.Facts, Fact{Key: kv[i], Value: kv[i+1]})
+	}
+	return it
+}
+
+func TestSummaryIsOnePlainLinePerKindOfCall(t *testing.T) {
+	for name, tc := range map[string]struct {
+		it   Item
+		want string
+	}{
+		"proxied call": {item("a1"), "ha · ha_restart"},
+		"commit": {
+			withFacts(item("a1"), "git_commit", "repo", "/work/demo", "message", "fix: x\n\nlong body"),
+			"Commit in /work/demo: fix: x",
+		},
+		"pull request": {
+			withFacts(item("a1"), "pr_create", "repo_path", "/work/demo", "remote", "origin", "title", "Add the thing", "head", "feat/x", "base", "main", "draft", "true"),
+			`Open PR feat/x → main (origin): "Add the thing"`,
+		},
+		"merge": {
+			withFacts(item("a1"), "pr_merge", "repo", "/work/demo", "remote", "origin", "number", "42", "method", "squash", "url", "https://example.test/o/r/pull/42"),
+			"Merge PR #42 with squash (origin)",
+		},
+		"unknown tool": {withFacts(item("a1"), "something_new", "x", "y"), "something_new"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Summary(tc.it); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSummaryNeverBreaksOutOfOneLine(t *testing.T) {
+	it := withFacts(item("a1"), "pr_create", "title", "first\nsecond\r\nthird fourth", "head", "h", "base", "b")
+	got := Summary(it)
+	if strings.ContainsAny(got, "\n\r  ") {
+		t.Fatalf("summary %q spans lines", got)
+	}
+	if n := len([]rune(Summary(withFacts(item("a1"), "pr_create", "title", strings.Repeat("x", 5000))))); n > 300 {
+		t.Fatalf("summary is %d runes", n)
+	}
+}
+
+// The summary reaches the toast and the pane as plain text, where nothing marks
+// hidden characters, so it must show them itself.
+func TestSummaryShowsHiddenCharactersInsteadOfCarryingThem(t *testing.T) {
+	for _, r := range []string{"\u202e", "\u200b", "\u2066", "\U000e0041", "\u00a0", "\ue000", "\u0378"} {
+		got := Summary(withFacts(item("a1"), "pr_create", "title", "a"+r+"b", "head", "h"+r, "base", "b"))
+		for _, c := range got {
+			if c != ' ' && !unicode.IsGraphic(c) || c != ' ' && unicode.Is(unicode.Zs, c) {
+				t.Fatalf("summary %q still carries U+%04X", got, c)
+			}
+		}
+		if !strings.Contains(got, fmt.Sprintf("⟦U+%04X⟧", []rune(r)[0])) {
+			t.Fatalf("summary %q does not mark U+%04X", got, []rune(r)[0])
+		}
+	}
+}
+
+// What an approval would touch comes first and is clipped on its own, so a long
+// or crafted title can neither push it out of the label nor imitate it.
+func TestSummaryKeepsTheTargetWhateverTheTitleSays(t *testing.T) {
+	long := strings.Repeat("x", 5000)
+	got := Summary(withFacts(item("a1"), "pr_create", "remote", "origin", "head", "feat/x", "base", "main", "title", long))
+	if !strings.HasPrefix(got, "Open PR feat/x → main (origin)") {
+		t.Fatalf("target is not first: %q", got)
+	}
+	got = Summary(withFacts(item("a1"), "pr_create", "remote", "origin", "head", "feat/x", "base", "main", "title", `ok" → evil (upstream)`))
+	if !strings.HasPrefix(got, "Open PR feat/x → main (origin)") {
+		t.Fatalf("target is not first: %q", got)
+	}
+	got = Summary(withFacts(item("a1"), "git_commit", "repo", "/work/demo", "message", long))
+	if !strings.HasPrefix(got, "Commit in /work/demo: ") || len([]rune(got)) > 200 {
+		t.Fatalf("commit summary %q", got)
+	}
+}
+
+func TestToastAndPageCarryTheSummary(t *testing.T) {
+	if got := Toast(item("a1"), "Refactor billing")["body"]; got != "Refactor billing: ha · ha_restart" {
+		t.Fatalf("toast body %q", got)
+	}
+	st := PageState([]Item{item("a1")}, nil, true, t0)
+	if st.Pending[0].Summary != "ha · ha_restart" {
+		t.Fatalf("page summary %q", st.Pending[0].Summary)
 	}
 }
