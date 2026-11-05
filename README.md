@@ -51,6 +51,15 @@ not from a checkout where the worker was already built. A running daemon does
 not pick up a newly installed plugin until it is restarted (`aoe serve
 --restart`).
 
+AoE records the directory a plugin was installed from and `aoe plugin update`
+re-reads it, so keep the source somewhere only you can write to, not in `/tmp`.
+For example: `git archive <commit> | tar -x -C
+~/.local/share/aoe-plugin-sources/io.cwrau.gatekeeper` into a directory with mode
+`0700`, then `aoe plugin install` that directory. To ship a new version, extract
+an archive of the new commit into a fresh directory of that kind and reinstall
+(`aoe plugin uninstall io.cwrau.gatekeeper`, then `aoe plugin install <dir>`):
+`aoe plugin update` alone only rebuilds from the old copy.
+
 gatekeeper needs the upstream proxy enabled (`gatekeeper-mcp`); its policy for
 proxied tools lives under `mcp:` in gatekeeper's `config.yaml` (default tier 2).
 
