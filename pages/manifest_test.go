@@ -104,8 +104,11 @@ func TestManifestAPIVersionCoversThePageAndHeaderSlots(t *testing.T) {
 		t.Fatal("no api_version")
 	}
 	v, _ := strconv.Atoi(m[1])
-	// page needs 16, header-start 17, mcp.rewrite 20, mcp.serve 21.
-	if v < 21 {
-		t.Fatalf("api_version %d", v)
+	// page needs 16, header-start 17, deep_link 20, mcp.rewrite 21, mcp.serve 22.
+	if v < 22 {
+		t.Fatalf("api_version %d, but mcp.serve needs 22", v)
+	}
+	if strings.Contains(manifest(t), "deep_link = true") && v < 20 {
+		t.Fatalf("api_version %d, but deep_link needs 20", v)
 	}
 }
