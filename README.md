@@ -42,7 +42,7 @@ aoe plugin install /path/to/aoe-plugin-gatekeeper
 
 Grant the `runtime.worker`, `mcp.rewrite` and `mcp.serve` capabilities when
 asked. The worker is built with `go build` (see `aoe-plugin.toml`). It needs an
-AoE with plugin-registered MCP servers (`api_version` 22, including the `serve`
+AoE with plugin-registered MCP servers (`api_version` 24, including the `serve`
 entries in the `mcp.rewrite` reply).
 
 AoE refuses to install from a source tree that contains the reserved
@@ -252,7 +252,7 @@ credential for its own MCP servers.
 
 - The path map comes from the hook's `sandbox.mounts`, which AoE builds the same
   way as the container mounts (needs an AoE with plugin-registered MCP servers,
-  `api_version` 22). A host path that contains gatekeeper's own state, socket,
+  `api_version` 24). A host path that contains gatekeeper's own state, socket,
   config or audit directory is refused by gatekeeper and fails the whole hook;
   the reason is in the worker log.
 - The sandbox reaches the AoE daemon, not gatekeeper, so gatekeeper's own
