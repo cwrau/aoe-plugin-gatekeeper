@@ -194,6 +194,9 @@ func (s *Service) follow(ctx context.Context) bool {
 	s.gk = gk
 	s.mu.Unlock()
 	s.setConnected(true)
+	// Connected is itself a change the surfaces show (the offline chip), and the
+	// first event may be late or rejected, so do not wait for one.
+	s.publish(ctx)
 	for {
 		ev, err := src.Next()
 		if err != nil {

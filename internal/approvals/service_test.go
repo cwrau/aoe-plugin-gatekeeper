@@ -347,6 +347,45 @@ func TestStreamLossShowsOfflineOnlyAfterHavingConnectedAndResumes(t *testing.T) 
 	}
 }
 
+// A reconnected stream is connected whether or not an event follows: a quiet
+// stream, or a first event the store rejects, must not leave the offline chip up.
+func TestReconnectClearsTheOfflineChipBeforeAnyEventArrives(t *testing.T) {
+	for name, firstEvent := range map[string]func(*fakeStream){
+		"quiet stream":          func(*fakeStream) {},
+		"event the store drops": func(s *fakeStream) { s.feed("snapshot", "701", `{not json`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, g := newHost(), newGK()
+			s, _ := start(t, newService(h, g), g)
+			s.feed("snapshot", "700", oneAoE)
+			waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
+			s.fail(errors.New("unexpected EOF"))
+			waitPage(t, h, func(p map[string]any) bool { return p["connected"] == false })
+			s2 := nextStream(t, g)
+			firstEvent(s2)
+			waitHeaderText(t, h, "1 pending")
+		})
+	}
+}
+
+// waitHeaderText waits until the header chip's latest push says text.
+func waitHeaderText(t *testing.T, h *fakeHost, text string) {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		if hdr := h.find("ui.state.set", SlotHeader, ""); len(hdr) > 0 {
+			if hdr[len(hdr)-1].Params["payload"].(map[string]any)["text"] == text {
+				return
+			}
+		}
+		select {
+		case <-h.ch:
+		case <-timeout:
+			t.Fatalf("the header chip never showed %q; pushes: %+v", text, h.find("ui.state.set", SlotHeader, ""))
+		}
+	}
+}
+
 func TestUnreachableGatekeeperBeforeAnyConnectionIsNotAnAlarm(t *testing.T) {
 	h := newHost()
 	calls := 0
