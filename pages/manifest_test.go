@@ -104,11 +104,11 @@ func TestManifestAPIVersionCoversThePageAndHeaderSlots(t *testing.T) {
 		t.Fatal("no api_version")
 	}
 	v, _ := strconv.Atoi(m[1])
-	// page needs 16, header-start 17, deep_link 20, then mcp.rewrite 23 and
-	// mcp.serve 24 in upstream's numbering (the staging build's own numbering is
-	// one lower: rewrite 22, serve 23, so 24 loads there too).
-	if v < 24 {
-		t.Fatalf("api_version %d, but mcp.serve needs 24", v)
+	// page needs 16, header-start 17, deep_link 20, then mcp.rewrite 24 and
+	// mcp.serve 25 in upstream's numbering (main itself took 23 for the
+	// suggestions contract).
+	if v < 25 {
+		t.Fatalf("api_version %d, but mcp.serve needs 25", v)
 	}
 	if strings.Contains(manifest(t), "deep_link = true") && v < 20 {
 		t.Fatalf("api_version %d, but deep_link needs 20", v)
