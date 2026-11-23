@@ -174,6 +174,17 @@ func slotPush(slot string) func(hostCall) bool {
 	return func(c hostCall) bool { return c.Method == "ui.state.set" && c.Params["slot"] == slot }
 }
 
+// pageWithApprovals matches a page push that already lists a waiting approval;
+// the page is also pushed empty when the stream connects, before any snapshot.
+func pageWithApprovals(c hostCall) bool {
+	if !slotPush("page")(c) {
+		return false
+	}
+	p, _ := c.Params["payload"].(map[string]any)
+	l, _ := p["pending"].([]any)
+	return len(l) > 0
+}
+
 func (h *hostSim) notify(t *testing.T, method, params string) {
 	t.Helper()
 	if _, err := io.WriteString(h.to, `{"jsonrpc":"2.0","method":"`+method+`","params":`+params+"}\n"); err != nil {
@@ -209,7 +220,7 @@ func TestWorkerCarriesOutADenyFromTheUI(t *testing.T) {
 	sockJSON, _ := json.Marshal(sock)
 	h := startHostSim(t, map[string]string{"admin_socket": string(sockJSON)})
 	gk.feed("snapshot", "500", e2eSnapshot)
-	h.await(t, "the page state", slotPush("page"))
+	h.await(t, "the page state with the approval", pageWithApprovals)
 
 	h.notify(t, "approval.deny", `{"id":"a1","session_id":"sess-a","reason":"not now"}`)
 	select {
