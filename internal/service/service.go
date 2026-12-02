@@ -54,6 +54,13 @@ type Gatekeeper interface {
 	Revoke(ctx context.Context, id string) error
 }
 
+// NamedRegistrar is a Gatekeeper that takes the upstream names together with
+// the registration, so a session is created once instead of being replaced when
+// its upstreams are set.
+type NamedRegistrar interface {
+	RegisterNamed(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration, names []string) (id, token string, err error)
+}
+
 // TokenStore remembers the gatekeeper token of each AoE session for the tool
 // proxy, which runs long after this hook has returned.
 type TokenStore interface {
@@ -63,6 +70,7 @@ type TokenStore interface {
 // Settings are the per-call plugin settings.
 type Settings struct {
 	Profile string
+	Remote  bool
 	Expiry  time.Duration
 	Rules   []rules.Rule
 }
@@ -179,16 +187,23 @@ func (s *Service) rewrite(ctx context.Context, start time.Time, params json.RawM
 			old = append(old, sess.ID)
 		}
 	}
-	id, token, err := gk.Register(ctx, label(req.SessionID), cfg.Profile, paths, cfg.Expiry)
-	if err != nil {
-		return nil, fmt.Errorf("register gatekeeper session: %w", err)
-	}
-
-	// From here on a session exists; each cleanup phase gets a fresh context
-	// so it completes even if ctx is cancelled or SetUpstreams ate the time.
-	if err := gk.SetUpstreams(ctx, id, plan.Upstreams); err != nil {
-		s.revokeUnused(ctx, gk, id)
-		return nil, fmt.Errorf("register upstreams: %w", err)
+	var id, token string
+	if nr, ok := gk.(NamedRegistrar); ok {
+		id, token, err = nr.RegisterNamed(ctx, label(req.SessionID), cfg.Profile, paths, cfg.Expiry, plan.Proxied)
+		if err != nil {
+			return nil, fmt.Errorf("register gatekeeper session: %w", err)
+		}
+	} else {
+		id, token, err = gk.Register(ctx, label(req.SessionID), cfg.Profile, paths, cfg.Expiry)
+		if err != nil {
+			return nil, fmt.Errorf("register gatekeeper session: %w", err)
+		}
+		// From here on a session exists; each cleanup phase gets a fresh context
+		// so it completes even if ctx is cancelled or SetUpstreams ate the time.
+		if err := gk.SetUpstreams(ctx, id, plan.Upstreams); err != nil {
+			s.revokeUnused(ctx, gk, id)
+			return nil, fmt.Errorf("register upstreams: %w", err)
+		}
 	}
 	// The token goes into the store before the old session is revoked. A
 	// session nobody can proxy for is useless, so a store failure fails the hook.

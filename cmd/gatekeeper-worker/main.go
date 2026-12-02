@@ -24,8 +24,25 @@ func newService(conn *jsonrpc.Conn, tokens service.TokenStore, getenv func(strin
 		if err != nil {
 			return service.Settings{}, nil, err
 		}
+		if s.Remote {
+			return s, gkclient.NewRemote(sock), nil
+		}
 		return s, gkclient.New(sock), nil
 	}, logger)
+}
+
+func runApprovals(ctx context.Context, svc *approvals.Service, call callFunc, logger *slog.Logger) {
+	cctx, cancel := context.WithTimeout(ctx, settingsTimeout)
+	remote, err := loadRemote(cctx, call)
+	cancel()
+	if err != nil {
+		logger.Warn("read the mode setting, following approvals", "error", err)
+	}
+	if remote {
+		logger.Info("remote mode: approvals are decided where the main gatekeeper runs")
+		return
+	}
+	svc.Run(ctx)
 }
 
 // wire registers every host-initiated method the worker answers: the
@@ -65,7 +82,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	conn := jsonrpc.NewConn(os.Stdout)
-	go wire(conn, os.Getenv, logger).Run(ctx)
+	go runApprovals(ctx, wire(conn, os.Getenv, logger), conn.Call, logger)
 
 	err := conn.Serve(ctx, os.Stdin)
 	if err != nil {

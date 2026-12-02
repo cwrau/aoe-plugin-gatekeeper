@@ -108,11 +108,24 @@ func SessionBadge(items []Item) map[string]any {
 	}
 }
 
+func remoteName(it Item) string {
+	id := aoeSession(it.Label)
+	if id == "" {
+		id = it.Label
+	}
+	if id == "" {
+		return it.Host
+	}
+	return it.Host + " · " + id
+}
+
 // Toast is the ui.notify payload for a new approval. sessionTitle may be empty.
 func Toast(it Item, sessionTitle string) map[string]any {
 	who := sessionTitle
 	switch {
 	case who != "":
+	case it.Host != "":
+		who = remoteName(it)
 	case it.Session != "":
 		who = it.Session
 	case it.Label != "":
@@ -320,6 +333,9 @@ func pageItem(it Item, argBytes int) PageItem {
 		ID: it.ID, Session: it.Session, Label: it.Label, Tool: it.Tool, Server: it.Server, Name: it.Name, Summary: Summary(it),
 		Arguments: it.Arguments, Rule: it.Rule, Tier: it.Tier, RequestedAt: rfc(it.RequestedAt), ExpiresAt: rfc(it.ExpiresAt),
 		Facts: make([]PageFact, 0, len(it.Facts)), Truncated: it.Incomplete,
+	}
+	if it.Host != "" {
+		p.Label = remoteName(it)
 	}
 	if argBytes >= 0 && len(it.Arguments) > argBytes {
 		p.Arguments, p.Truncated = truncate(it.Arguments, argBytes), true

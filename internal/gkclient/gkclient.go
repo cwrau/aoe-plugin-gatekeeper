@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"time"
 
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/pathmap"
@@ -34,7 +35,10 @@ var errInvalidID = errors.New("invalid gatekeeper session id")
 
 // Client talks to the admin socket: http for one-shot requests, stream for the
 // long-lived event stream, which must not have an overall timeout.
-type Client struct{ http, stream *http.Client }
+type Client struct {
+	http, stream *http.Client
+	remote       bool
+}
 
 type Session struct {
 	ID    string `json:"id"`
@@ -64,6 +68,21 @@ func New(socketPath string) *Client {
 		}
 	}
 	return &Client{http: client(requestTimeout), stream: client(0)}
+}
+
+// NewRemote talks to the admin socket of a remote proxy. It registers sessions
+// the same way, but only ever names upstreams: definitions stay on the host
+// that holds the secrets, and the profile is chosen there too.
+func NewRemote(socketPath string) *Remote {
+	c := New(socketPath)
+	c.remote = true
+	return &Remote{c}
+}
+
+type Remote struct{ *Client }
+
+func (r *Remote) RegisterNamed(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration, names []string) (string, string, error) {
+	return r.register(ctx, label, profile, paths, expiresIn, names)
 }
 
 // def is the upstream definition as gatekeeper accepts it: rewrite.Server
@@ -122,12 +141,29 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 }
 
 func (c *Client) Register(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration) (string, string, error) {
+	return c.register(ctx, label, profile, paths, expiresIn, nil)
+}
+
+func upstreamNames(defs map[string]rewrite.Server) []string {
+	names := make([]string, 0, len(defs))
+	for name := range defs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (c *Client) register(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration, names []string) (string, string, error) {
 	req := struct {
 		Label     string         `json:"label"`
 		Profile   string         `json:"profile,omitempty"`
 		PathMap   []pathmap.Pair `json:"path_map"`
 		ExpiresIn string         `json:"expires_in,omitempty"`
-	}{Label: label, Profile: profile, PathMap: paths}
+		Upstreams []string       `json:"upstreams,omitempty"`
+	}{Label: label, Profile: profile, PathMap: paths, Upstreams: names}
+	if c.remote {
+		req.Profile = ""
+	}
 	if expiresIn > 0 {
 		req.ExpiresIn = expiresIn.String()
 	}
@@ -147,6 +183,11 @@ func (c *Client) Register(ctx context.Context, label, profile string, paths []pa
 func (c *Client) SetUpstreams(ctx context.Context, id string, defs map[string]rewrite.Server) error {
 	if !idPattern.MatchString(id) {
 		return errInvalidID
+	}
+	if c.remote {
+		return c.do(ctx, "PUT", "/sessions/"+id+"/upstreams", struct {
+			Names []string `json:"names"`
+		}{upstreamNames(defs)}, nil)
 	}
 	body := make(map[string]def, len(defs))
 	for name, s := range defs {

@@ -114,3 +114,20 @@ func TestManifestAPIVersionCoversThePageAndHeaderSlots(t *testing.T) {
 		t.Fatalf("api_version %d, but deep_link needs 20", v)
 	}
 }
+
+func TestManifestOffersTheModeSettingWithLocalAsDefault(t *testing.T) {
+	m := manifest(t)
+	i := strings.Index(m, `key = "mode"`)
+	if i < 0 {
+		t.Fatal("no mode setting")
+	}
+	block := m[i:]
+	if j := strings.Index(block, "[[settings]]"); j >= 0 {
+		block = block[:j]
+	}
+	for _, want := range []string{`type = "select"`, `options = ["local", "remote"]`, `default = "local"`} {
+		if !strings.Contains(block, want) {
+			t.Errorf("mode setting lacks %s", want)
+		}
+	}
+}

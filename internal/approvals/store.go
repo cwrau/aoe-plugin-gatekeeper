@@ -38,7 +38,8 @@ type Item struct {
 	ID        string // gatekeeper approval id
 	SessionID string // gatekeeper session id
 	Label     string // gatekeeper session label at request time
-	Session   string // AoE session id parsed from the label, "" when it is not an "aoe:<id>" label
+	Session   string // AoE session id parsed from the label, "" when it is not an "aoe:<id>" label or the session belongs to a remote host
+	Host      string // remote host of the session, "" for a session of this daemon
 	Tool      string // "mcp:<server>/<tool>" for a proxied call, else a git or PR tool
 	Server    string // proxied calls only
 	Name      string // proxied calls only: the upstream's tool name
@@ -137,6 +138,10 @@ func toItem(e wireEntry) (Item, error) {
 	it := Item{
 		ID: e.ID, SessionID: e.SessionID, Label: e.SessionLabel, Session: aoeSession(e.SessionLabel),
 		Tool: e.Tool, Rule: e.Rule, Tier: e.Tier, RequestedAt: e.RequestedAt, ExpiresAt: e.ExpiresAt,
+		Host: e.Facts["session_host"],
+	}
+	if it.Host != "" {
+		it.Session = ""
 	}
 	mcp := strings.HasPrefix(e.Tool, "mcp:")
 	keys := make([]string, 0, len(e.Facts))

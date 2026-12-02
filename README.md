@@ -76,15 +76,55 @@ the AoE plugin API docs.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `mcp_url` | `http://127.0.0.1:8787` | How the worker, on the host, reaches gatekeeper's MCP listener. http(s) only, no credentials, query or fragment. |
-| `admin_socket` | `$XDG_RUNTIME_DIR/gatekeeper/admin.sock` | gatekeeper's admin unix socket on the host. |
-| `profile` | empty (gatekeeper's default) | Policy profile for registered sessions. |
+| `mode` | `local` | `local` or `remote`, see [Remote mode](#remote-mode). |
+| `mcp_url` | empty: `http://127.0.0.1:8787` (remote mode: `http://127.0.0.1:8790`) | How the worker, on the host, reaches gatekeeper's MCP listener. http(s) only, no credentials, query or fragment. |
+| `admin_socket` | empty: `$XDG_RUNTIME_DIR/gatekeeper/admin.sock` (remote mode: `$XDG_RUNTIME_DIR/gatekeeper-remote/admin.sock`) | gatekeeper's admin unix socket on the host. |
+| `profile` | empty (gatekeeper's default) | Policy profile for registered sessions. Refused in remote mode. |
 | `session_expiry_hours` | `720` | Session lifetime, 1 to 720. A backstop; sessions are rotated per launch. |
 | `rules` | empty | Ordered list of `{match, mode}`, first match wins. |
 
 Settings are re-read on every hook call and every proxied request, so a changed
 rule applies to the next launch. An invalid setting fails the hook; there is no
 fallback.
+
+## Remote mode
+
+For an AoE daemon on another machine than the one that runs gatekeeper (you
+attach to it with `AOE_DAEMON_URL`), install this plugin on that machine too and
+set `mode` to `remote`. The plugin then talks to a gatekeeper remote proxy on
+the same machine (`gatekeeper remote serve`, see gatekeeper's README section
+"Remote hosts") instead of a gatekeeper:
+
+- `admin_socket` is the remote proxy's admin socket (`gatekeeper remote serve
+  -admin-socket`) and `mcp_url` its MCP listener.
+- The worker registers one proxy session per launch (`POST /sessions` with the
+  label, the path map and the names of the proxied servers, as in local mode but
+  never a profile) and revokes the previous one (`GET /sessions`,
+  `DELETE /sessions/{id}`). It never sends a command, an argument, an
+  environment value, a URL or a header: the definitions of the proxied servers
+  live in the main gatekeeper's catalog for this host (`gatekeeper host
+  upstreams set`), and a name that is not in it fails the launch with the
+  proxy's `unknown upstream` and leaves no session behind.
+- Every launch creates one session on the main gatekeeper, so the host's limit
+  on session creation applies (6 per minute with a burst of 3, 200 per day, in
+  gatekeeper's defaults): a launch over it fails with `rate limit exceeded for
+  this host` and works again a few seconds later.
+- The agent sees the same tools as with a local gatekeeper: `gatekeeper`
+  (git and PR tools) and one entry per proxied server, replacing the original.
+- `profile` is refused in remote mode: the policy profile of a remote host is
+  chosen on the main gatekeeper.
+- The worker does not follow approvals in remote mode: there is no header chip,
+  row badge, pane, page content or toast on the remote daemon. A tier 2 call of
+  a remote session waits on the main gatekeeper, and the approvals chip, page
+  and toast of the plugin on the main machine show it with the remote host and
+  the remote session id (`example-host · <session id>`), without a link to a
+  session that only exists on the remote daemon. Approving and denying work as
+  for any other approval.
+- A change of `mode` needs a worker restart for the approvals part (the hook and
+  the proxy read it per call).
+- The proxy session lives for the shorter of `session_expiry_hours` and the main
+  gatekeeper's `session_ttl` for the host; a launch after that registers a new
+  one.
 
 ## Rules
 
@@ -292,3 +332,10 @@ on a scratch config, loopback ports and a stdio fixture upstream: the launch
 hook, then `mcp.tools.list`, `mcp.tools.call` and `mcp.cancel` as AoE forwards
 them, including approvals, rotation and a restarted worker. It needs no network
 and never touches a running gatekeeper. It does not run a real AoE daemon.
+
+## Testing against a real remote proxy
+
+The tests tagged `Live` run only when `GK_REMOTE_ADMIN_SOCKET`,
+`GK_REMOTE_MCP_URL` (gkclient) and `GK_REMOTE_WORKDIR` point at a scratch
+`gatekeeper remote serve` that is enrolled with a scratch main gatekeeper whose
+host has the catalog entry `fixture`; they are skipped otherwise.

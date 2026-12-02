@@ -251,3 +251,60 @@ func TestLoadAdminSocketErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadSettingsRemoteMode(t *testing.T) {
+	s, sock, err := loadSettings(context.Background(), fakeCall(map[string]string{"mode": `"remote"`}, nil), env(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1000"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Remote || sock != "/run/user/1000/gatekeeper-remote/admin.sock" {
+		t.Fatalf("%+v %s", s, sock)
+	}
+}
+
+func TestLoadSettingsLocalModeIsTheDefault(t *testing.T) {
+	for _, vals := range []map[string]string{nil, {"mode": `"local"`}, {"mode": `""`}} {
+		s, sock, err := loadSettings(context.Background(), fakeCall(vals, nil), env(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1000"}))
+		if err != nil || s.Remote || sock != "/run/user/1000/gatekeeper/admin.sock" {
+			t.Fatalf("%v: %+v %s %v", vals, s, sock, err)
+		}
+	}
+}
+
+func TestLoadSettingsRemoteModeKeepsAnExplicitSocket(t *testing.T) {
+	s, sock, err := loadSettings(context.Background(), fakeCall(map[string]string{"mode": `"remote"`, "admin_socket": `"/tmp/r.sock"`}, nil), env(nil))
+	if err != nil || !s.Remote || sock != "/tmp/r.sock" {
+		t.Fatalf("%+v %s %v", s, sock, err)
+	}
+}
+
+func TestLoadSettingsRejectsAnUnknownMode(t *testing.T) {
+	for _, v := range []string{`"remot"`, `"Remote"`, `1`, `true`} {
+		_, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"mode": v}, nil), env(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1000"}))
+		if err == nil || !strings.Contains(err.Error(), "setting mode") {
+			t.Errorf("%s: %v", v, err)
+		}
+	}
+}
+
+func TestLoadSettingsRemoteModeRefusesAProfile(t *testing.T) {
+	_, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"mode": `"remote"`, "profile": `"strict"`}, nil), env(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1000"}))
+	if err == nil || !strings.Contains(err.Error(), "profile") || !strings.Contains(err.Error(), "remote") || strings.Contains(err.Error(), "strict") {
+		t.Fatalf("a profile is chosen on the main gatekeeper for a remote host, silently ignoring it would mislead: %v", err)
+	}
+}
+
+func TestLoadMCPURLDefaultsToTheRemoteProxyInRemoteMode(t *testing.T) {
+	got, err := loadMCPURL(context.Background(), fakeCall(map[string]string{"mode": `"remote"`}, nil))
+	if err != nil || got != "http://127.0.0.1:8790" {
+		t.Fatalf("%q %v", got, err)
+	}
+	got, err = loadMCPURL(context.Background(), fakeCall(map[string]string{"mode": `"remote"`, "mcp_url": `"http://127.0.0.1:9000"`}, nil))
+	if err != nil || got != "http://127.0.0.1:9000" {
+		t.Fatalf("%q %v", got, err)
+	}
+	got, err = loadMCPURL(context.Background(), fakeCall(nil, nil))
+	if err != nil || got != "http://127.0.0.1:8787" {
+		t.Fatalf("%q %v", got, err)
+	}
+}

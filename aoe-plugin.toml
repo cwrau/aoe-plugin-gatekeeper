@@ -76,16 +76,24 @@ timeout_ms = 10000
 order = 1000
 
 [[settings]]
+key = "mode"
+label = "Mode"
+description = "local: this AoE daemon runs on the machine that runs gatekeeper. remote: this AoE daemon runs on another machine and talks to a gatekeeper remote proxy there (gatekeeper remote serve); approvals are then decided on the machine that runs gatekeeper, not here."
+type = "select"
+options = ["local", "remote"]
+default = "local"
+
+[[settings]]
 key = "mcp_url"
 label = "Gatekeeper MCP URL"
-description = "How this plugin, on the host, reaches gatekeeper's MCP listener. The sandbox never talks to gatekeeper: it talks to the AoE daemon, which forwards to this plugin."
+description = "How this plugin, on the host, reaches gatekeeper's MCP listener. Empty means http://127.0.0.1:8787, in remote mode http://127.0.0.1:8790 (the remote proxy). The sandbox never talks to gatekeeper: it talks to the AoE daemon, which forwards to this plugin."
 type = "string"
-default = "http://127.0.0.1:8787"
+default = ""
 
 [[settings]]
 key = "admin_socket"
 label = "Admin socket"
-description = "gatekeeper's admin unix socket on the host. Empty means $XDG_RUNTIME_DIR/gatekeeper/admin.sock."
+description = "gatekeeper's admin unix socket on the host. Empty means $XDG_RUNTIME_DIR/gatekeeper/admin.sock, in remote mode $XDG_RUNTIME_DIR/gatekeeper-remote/admin.sock."
 type = "string"
 default = ""
 

@@ -221,8 +221,8 @@ func TestEndToEndRewrite(t *testing.T) {
 		t.Errorf("worker logged nothing about the call (%d bytes)", len(logs))
 	}
 	secretFree(t, "worker log", logs)
-	if gets != 4 {
-		t.Errorf("config.get calls: %d, want 4", gets)
+	if gets != 5 {
+		t.Errorf("config.get calls: %d, want 5", gets)
 	}
 
 	var reply struct {
@@ -331,8 +331,8 @@ func TestEndToEndSettingsAreReReadPerCall(t *testing.T) {
 	first := map[string]string{"admin_socket": string(sockJSON), "rules": `[{"match":"fs","mode":"passthrough"}]`}
 	second := map[string]string{"admin_socket": string(sockJSON), "rules": `[{"match":"ha","mode":"drop"}]`}
 	lines, gets, logs := runWorkerSeq(t, testkv.New(), []map[string]string{first, second}, []string{e2eRequest, strings.Replace(e2eRequest, `"h-1"`, `"h-2"`, 1)})
-	if gets != 8 {
-		t.Errorf("config.get calls: %d, want 8 (4 per call, nothing cached)", gets)
+	if gets != 10 {
+		t.Errorf("config.get calls: %d, want 10 (5 per call, nothing cached)", gets)
 	}
 	secretFree(t, "worker log", logs)
 

@@ -31,7 +31,35 @@ const (
 var settingsTimeout = 4 * time.Second
 
 // settingKeys are all keys loadSettings reads, fetched concurrently.
-var settingKeys = []string{"profile", "session_expiry_hours", "rules", "admin_socket"}
+var settingKeys = []string{"profile", "session_expiry_hours", "rules", "admin_socket", "mode"}
+
+const (
+	defaultRemoteMCPURL = "http://127.0.0.1:8790"
+	modeLocal           = "local"
+	modeRemote          = "remote"
+)
+
+func modeValue(vals map[string]json.RawMessage) (bool, error) {
+	mode, err := stringValue(vals, "mode", modeLocal)
+	if err != nil {
+		return false, err
+	}
+	switch mode {
+	case modeLocal:
+		return false, nil
+	case modeRemote:
+		return true, nil
+	}
+	return false, errors.New("setting mode must be local or remote")
+}
+
+func loadRemote(ctx context.Context, call callFunc) (bool, error) {
+	v, err := getValue(ctx, call, "mode")
+	if err != nil {
+		return false, err
+	}
+	return modeValue(map[string]json.RawMessage{"mode": v})
+}
 
 type callFunc func(ctx context.Context, method string, params any) (json.RawMessage, error)
 
@@ -102,7 +130,15 @@ func loadMCPURL(ctx context.Context, call callFunc) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	got, err := stringValue(map[string]json.RawMessage{"mcp_url": v}, "mcp_url", defaultMCPURL)
+	remote, err := loadRemote(ctx, call)
+	if err != nil {
+		return "", err
+	}
+	def := defaultMCPURL
+	if remote {
+		def = defaultRemoteMCPURL
+	}
+	got, err := stringValue(map[string]json.RawMessage{"mcp_url": v}, "mcp_url", def)
 	if err != nil {
 		return "", err
 	}
@@ -130,8 +166,14 @@ func loadSettings(ctx context.Context, call callFunc, getenv func(string) string
 		return s, "", err
 	}
 
+	if s.Remote, err = modeValue(vals); err != nil {
+		return s, "", err
+	}
 	if s.Profile, err = stringValue(vals, "profile", ""); err != nil {
 		return s, "", err
+	}
+	if s.Remote && s.Profile != "" {
+		return s, "", errors.New("setting profile cannot be used in remote mode: the policy profile of a remote host is set on the main gatekeeper")
 	}
 
 	hours := float64(maxExpiryHours)
@@ -158,7 +200,7 @@ func loadSettings(ctx context.Context, call callFunc, getenv func(string) string
 		}
 	}
 
-	sock, err := adminSocket(vals, getenv)
+	sock, err := adminSocket(vals, getenv, s.Remote)
 	return s, sock, err
 }
 
@@ -171,12 +213,13 @@ func loadAdminSocket(ctx context.Context, call callFunc, getenv func(string) str
 	if err != nil {
 		return "", err
 	}
-	return adminSocket(map[string]json.RawMessage{"admin_socket": v}, getenv)
+	return adminSocket(map[string]json.RawMessage{"admin_socket": v}, getenv, false)
 }
 
 // adminSocket resolves gatekeeper's admin socket path from the admin_socket
-// setting, falling back to $XDG_RUNTIME_DIR/gatekeeper/admin.sock.
-func adminSocket(vals map[string]json.RawMessage, getenv func(string) string) (string, error) {
+// setting, falling back to $XDG_RUNTIME_DIR/gatekeeper/admin.sock, or
+// $XDG_RUNTIME_DIR/gatekeeper-remote/admin.sock for a remote proxy.
+func adminSocket(vals map[string]json.RawMessage, getenv func(string) string, remote bool) (string, error) {
 	sock, err := stringValue(vals, "admin_socket", "")
 	if err != nil {
 		return "", err
@@ -189,7 +232,11 @@ func adminSocket(vals map[string]json.RawMessage, getenv func(string) string) (s
 		if !filepath.IsAbs(dir) {
 			return "", errors.New("XDG_RUNTIME_DIR must be absolute")
 		}
-		sock = filepath.Join(dir, "gatekeeper", "admin.sock")
+		name := "gatekeeper"
+		if remote {
+			name = "gatekeeper-remote"
+		}
+		sock = filepath.Join(dir, name, "admin.sock")
 		if len(sock) >= maxSocketPath {
 			return "", fmt.Errorf("admin socket path derived from XDG_RUNTIME_DIR is too long (limit %d bytes); set admin_socket to a shorter path", maxSocketPath-1)
 		}
