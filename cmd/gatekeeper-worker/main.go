@@ -10,6 +10,7 @@ import (
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/gkclient"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/jsonrpc"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/proxy"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rewrite"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/service"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/tokens"
 )
@@ -29,6 +30,15 @@ func newService(conn *jsonrpc.Conn, tokens service.TokenStore, getenv func(strin
 		}
 		return s, gkclient.New(sock), nil
 	}, logger)
+}
+
+type listedServer struct {
+	Name   string `json:"name"`
+	Prefix bool   `json:"prefix"`
+}
+
+func listServers(context.Context, json.RawMessage) (any, error) {
+	return []listedServer{{Name: rewrite.CoreName}}, nil
 }
 
 func runApprovals(ctx context.Context, svc *approvals.Service, call callFunc, logger *slog.Logger) {
@@ -59,6 +69,7 @@ func runApprovals(ctx context.Context, svc *approvals.Service, call callFunc, lo
 func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) *approvals.Service {
 	store := tokens.New(conn.Call)
 	conn.Handle("mcp.rewrite", newService(conn, store, getenv, logger).Rewrite)
+	conn.Handle("mcp.servers.list", listServers)
 	proxy.New(store, func(ctx context.Context) (string, error) { return loadMCPURL(ctx, conn.Call) }).Register(conn)
 
 	svc := approvals.NewService(conn, func(ctx context.Context) (approvals.Gatekeeper, error) {

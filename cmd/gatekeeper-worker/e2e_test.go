@@ -418,3 +418,26 @@ func TestEndToEndToolsListSurvivesWorkerRestart(t *testing.T) {
 		t.Fatalf("gatekeeper saw %q", got)
 	}
 }
+
+func TestEndToEndServersListIsStatelessAndNeedsNoSession(t *testing.T) {
+	kv := testkv.New()
+	const want = `"result":[{"name":"gatekeeper","prefix":false}]`
+	lines, gets, logs := runWorkerSeq(t, kv, []map[string]string{{}, {}}, []string{
+		`{"jsonrpc":"2.0","id":"l1","method":"mcp.servers.list","params":{"agent":"claude","sandboxed":true,"profile":"default","cwd":"/work"}}`,
+		`{"jsonrpc":"2.0","id":"l2","method":"mcp.servers.list","params":{"agent":"claude","sandboxed":true,"profile":"default","cwd":"/work","session_id":"sess-1"}}`,
+	})
+	for i, line := range lines {
+		if !strings.Contains(line, want) || strings.Contains(line, `"error"`) {
+			t.Errorf("reply %d: %s", i, line)
+		}
+	}
+	if gets != 0 {
+		t.Errorf("mcp.servers.list read %d settings", gets)
+	}
+	if got := kv.Dump(); got != "{}" {
+		t.Errorf("mcp.servers.list wrote state: %s", got)
+	}
+	if logs != "" {
+		t.Errorf("mcp.servers.list logged: %s", logs)
+	}
+}
