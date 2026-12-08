@@ -5,7 +5,10 @@ routes a sandboxed session's MCP servers through
 gatekeeper-mcp. Credentials stay on
 the host: the sandbox only holds AoE's own per-server credential for the AoE
 daemon, never a gatekeeper token or an upstream secret, and tool calls follow
-gatekeeper's approval policy.
+gatekeeper's approval policy. Calls that gatekeeper holds for approval show up
+inside AoE as a chip, a toast and an Approvals page (see [Approving in
+AoE](#approving-in-aoe)). It also works for AoE daemons on other machines (see
+[Remote mode](#remote-mode)).
 
 On every launch and resume (`mcp.rewrite` hook) the worker:
 
@@ -194,6 +197,16 @@ whatever else you use (a phone notification, gatekeeper's approval page, the CLI
 - a chip on the session's row and a pane in the session with its waiting calls,
 - the **Approvals** page: every waiting call with its full arguments, and the
   recent decisions.
+
+![Approvals page: an approval to open a pull request, with the PR description rendered as Markdown, details, the exact arguments and Approve and Deny](docs/screenshots/approval-pr.png)
+
+An approval from a remote host (see [Remote mode](#remote-mode)) carries the
+host and the remote session id as `host · id` instead of a link to a session:
+
+![Approvals page: an approval of a proxied MCP call from a remote host, labelled example-host · example-session](docs/screenshots/approval-remote.png)
+
+The screenshots are made with placeholder data by `docs/screenshots/capture.mjs`,
+which serves `pages/approvals.html` from a stub dashboard host; no AoE is involved.
 
 The page shows each call as a card: a one-line plain summary ("Open PR feature
 → main (origin): title"), chips for tier, rule and flags, the time left, and sections.
