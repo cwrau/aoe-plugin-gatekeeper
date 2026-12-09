@@ -4,6 +4,6 @@
   "private": true,
   "description": "Build-time input of the plugin pages: the markdown lexer inlined into approvals.html. Nothing here runs in the plugin.",
   "dependencies": {
-    "marked": "18.0.14"
+    "marked": "18.4.0"
   }
 }
