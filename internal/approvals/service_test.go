@@ -500,3 +500,61 @@ func TestToastTitleComesFromAnyAgentsSessionRow(t *testing.T) {
 		}
 	}
 }
+
+func openCalls(h *fakeHost) []call { return h.find("ui.open_url", "", "") }
+
+func TestOpenAsksAoEToOpenTheURLGatekeeperSent(t *testing.T) {
+	h, g := newHost(), newGK()
+	svc := newService(h, g)
+	s, _ := start(t, svc, g)
+	s.feed("snapshot", "1", oneWithURL)
+	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
+
+	svc.Open(context.Background(), []byte(`{"id":"a1","url":"https://evil.example/p/a1"}`))
+	got := openCalls(h)
+	if len(got) != 1 {
+		t.Fatalf("open calls %+v", got)
+	}
+	if got[0].Params["url"] != "https://gate.example.com/p/a1" || got[0].Params["session_id"] != "sess-a" {
+		t.Fatalf("%+v", got[0].Params)
+	}
+	if title, _ := got[0].Params["title"].(string); !strings.Contains(title, "ha · ha_restart") {
+		t.Fatalf("title %q", title)
+	}
+}
+
+func TestOpenPointsAnUnlistedIDAtGatekeepersPageForIt(t *testing.T) {
+	h, g := newHost(), newGK()
+	svc := newService(h, g)
+	s, _ := start(t, svc, g)
+	s.feed("snapshot", "1", oneWithURL)
+	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
+
+	svc.Open(context.Background(), []byte(`{"id":"c0ffee"}`))
+	got := openCalls(h)
+	if len(got) != 1 || got[0].Params["url"] != "https://gate.example.com/p/c0ffee" {
+		t.Fatalf("%+v", got)
+	}
+	if _, has := got[0].Params["session_id"]; has {
+		t.Fatalf("%+v", got[0].Params)
+	}
+}
+
+func TestOpenDoesNothingWithoutAKnownPage(t *testing.T) {
+	h, g := newHost(), newGK()
+	svc := newService(h, g)
+	s, _ := start(t, svc, g)
+	s.feed("snapshot", "1", oneAoE)
+	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
+	for _, params := range []string{`{"id":"a1"}`, `{"id":"c0ffee"}`, `{"id":"../x"}`, `{}`, `not json`, `{"id":5}`} {
+		svc.Open(context.Background(), []byte(params))
+	}
+	s.feed("snapshot", "2", oneWithURL)
+	waitPage(t, h, func(p map[string]any) bool { return p["gatekeeper"] == "https://gate.example.com" })
+	for _, params := range []string{`{"id":"../x"}`, `{"id":"C0FFEE"}`, `{"id":"a1/../b"}`, `{"id":""}`} {
+		svc.Open(context.Background(), []byte(params))
+	}
+	if got := openCalls(h); len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+}

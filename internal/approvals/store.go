@@ -331,6 +331,18 @@ func (s *Store) learnOrigin(it Item) {
 	}
 }
 
+func (s *Store) PageURL(id string) (url string, item Item, listed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if it, ok := s.items[id]; ok {
+		return it.URL, it, true
+	}
+	if s.origin == "" || !approvalIDPattern.MatchString(id) {
+		return "", Item{}, false
+	}
+	return s.origin + "/p/" + id, Item{}, false
+}
+
 func (s *Store) Origin() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

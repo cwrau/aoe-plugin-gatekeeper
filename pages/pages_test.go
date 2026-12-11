@@ -222,10 +222,14 @@ func TestPageSpeaksTheBridgeAndTheWorkersMethods(t *testing.T) {
 
 func TestPageCannotDecide(t *testing.T) {
 	p := page(t)
-	for _, bad := range []string{`call("action"`, "approval.approve", "approval.deny", "approval.arm", "confirmed:"} {
+	for _, bad := range []string{"approval.approve", "approval.deny", "approval.arm", "confirmed:"} {
 		if strings.Contains(p, bad) {
 			t.Errorf("page contains %q", bad)
 		}
+	}
+	actions := regexp.MustCompile(`call\("action", \{ method: "([^"]*)", params: \{ id \} \}\)`)
+	if n, m := strings.Count(p, `call("action"`), actions.FindAllStringSubmatch(p, -1); n != 1 || len(m) != 1 || m[0][1] != approvals.MethodOpen {
+		t.Errorf("the page may fire only %s with nothing but an id, found %d action calls: %v", approvals.MethodOpen, n, m)
 	}
 	for _, want := range []string{"p.url", "p.truncated", "state.gatekeeper"} {
 		if !strings.Contains(p, want) {

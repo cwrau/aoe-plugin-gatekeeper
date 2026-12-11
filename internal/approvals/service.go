@@ -205,6 +205,32 @@ func (s *Service) sessionTitles(ctx context.Context) map[string]string {
 	return out
 }
 
+func (s *Service) Open(ctx context.Context, params json.RawMessage) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		s.Log.Warn("ignored an open request without a usable id")
+		return
+	}
+	url, it, listed := s.Store.PageURL(p.ID)
+	if url == "" {
+		s.Log.Warn("no gatekeeper page known for an open request")
+		return
+	}
+	title := "Open approval " + p.ID + " on gatekeeper"
+	if listed {
+		title = clip("Decide on gatekeeper: "+Summary(it), 200)
+	}
+	req := map[string]any{"url": url, "title": title}
+	if it.Session != "" {
+		req["session_id"] = it.Session
+	}
+	if _, err := s.Host.Call(ctx, "ui.open_url", req); err != nil {
+		s.Log.Warn("opening gatekeeper's page failed", "error", err)
+	}
+}
+
 // publish pushes every surface, skipping what did not change.
 func (s *Service) publish(ctx context.Context) {
 	s.mu.Lock()
