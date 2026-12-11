@@ -6,8 +6,9 @@ gatekeeper-mcp. Credentials stay on
 the host: the sandbox only holds AoE's own per-server credential for the AoE
 daemon, never a gatekeeper token or an upstream secret, and tool calls follow
 gatekeeper's approval policy. Calls that gatekeeper holds for approval show up
-inside AoE as a chip, a toast and an Approvals page (see [Approving in
-AoE](#approving-in-aoe)). It also works for AoE daemons on other machines (see
+inside AoE as a chip, a toast and an Approvals page, each linking to
+gatekeeper's own page where the call is decided (see [Approvals in
+AoE](#approvals-in-aoe)). It also works for AoE daemons on other machines (see
 [Remote mode](#remote-mode)).
 
 On every launch and resume (`mcp.rewrite` hook) the worker:
@@ -118,11 +119,9 @@ the same machine (`gatekeeper remote serve`, see gatekeeper's README section
   chosen on the main gatekeeper.
 - The worker does not follow approvals in remote mode: there is no header chip,
   row badge, pane, page content or toast on the remote daemon. A tier 2 call of
-  a remote session waits on the main gatekeeper, and the approvals chip, page
-  and toast of the plugin on the main machine show it with the remote host and
-  the remote session id (`example-host · <session id>`), without a link to a
-  session that only exists on the remote daemon. Approving and denying work as
-  for any other approval.
+  a remote session waits on the main gatekeeper and is decided on gatekeeper's
+  page, like any other approval. The plugin on the main machine does not list
+  it either: it shows only the approvals of that machine's own sessions.
 - A change of `mode` needs a worker restart for the approvals part (the hook and
   the proxy read it per call).
 - The proxy session lives for the shorter of `session_expiry_hours` and the main
@@ -183,29 +182,43 @@ server definitions or tokens in any of those, they reach the sandbox unproxied,
 like other agents' config files above. On the machine this was checked on there
 is no host pi configuration at all.
 
-## Approving in AoE
+## Approvals in AoE
 
-A tool call that gatekeeper holds for approval (tier 2) shows up in AoE, next to
-whatever else you use (a phone notification, gatekeeper's approval page, the CLI):
+A tool call that gatekeeper holds for approval (tier 2) shows up in AoE. AoE
+only shows it: the call is decided on gatekeeper's own page for it
+(`<web origin>/p/<approval id>`, behind gatekeeper's login), which gatekeeper
+names in the `url` field of each pending entry. The plugin has no way to
+approve or deny.
 
 - a header chip with the number waiting (red "approvals offline" if the link to
   gatekeeper is down),
 - a toast per new approval naming the session and the tool; with an AoE that has
   page deep links, clicking it opens the Approvals page on that approval
-  (`/plugins/io.cwrau.gatekeeper/approvals?link=<approval id>`, also usable as
-  the link in gatekeeper's phone notification),
-- a chip on the session's row and a pane in the session with its waiting calls,
-- the **Approvals** page: every waiting call with its full arguments, and the
-  recent decisions.
+  (`/plugins/io.cwrau.gatekeeper/approvals?link=<approval id>`),
+- a chip on the session's row and a pane in the session with its waiting calls;
+  each has a **Decide on gatekeeper** button that opens gatekeeper's page in a
+  new tab,
+- the **Approvals** page: every waiting call with its full arguments, the link
+  to gatekeeper's page for it, and the recent decisions with who made them.
 
-![Approvals page: an approval to open a pull request, with the PR description rendered as Markdown, details, the exact arguments and Approve and Deny](docs/screenshots/approval-pr.png)
+Only the approvals of this machine's own sessions are listed. Approvals of
+remote hosts' sessions (see [Remote mode](#remote-mode)) are left out.
 
-An approval from a remote host (see [Remote mode](#remote-mode)) carries the
-host and the remote session id as `host · id` instead of a link to a session:
+AoE runs the Approvals page in a frame that may not open new tabs, so the page
+cannot open gatekeeper's page itself: clicking the link copies it, to be pasted
+into a new tab (the browser's own "open in new tab" works where the browser
+allows it). The pane's button opens it directly.
 
-![Approvals page: an approval of a proxied MCP call from a remote host, labelled example-host · example-session](docs/screenshots/approval-remote.png)
+A link to the Approvals page for one approval (`?link=<approval id>`, as older
+gatekeeper notifications sent with a `notify_url_template` pointing here) opens
+that approval's card with its gatekeeper link. When the approval is not listed
+any more, or belongs to another machine, the page points to gatekeeper's page
+for that id instead, once gatekeeper has sent any link that shows its web
+origin. gatekeeper's default notification link goes to gatekeeper directly.
 
-The screenshots are made with placeholder data by `docs/screenshots/capture.mjs`,
+![Approvals page: an approval to open a pull request, with the PR description rendered as Markdown, details, the exact arguments and the link to decide it on gatekeeper](docs/screenshots/approval-pr.png)
+
+The screenshot is made with placeholder data by `docs/screenshots/capture.mjs`,
 which serves `pages/approvals.html` from a stub dashboard host; no AoE is involved.
 
 The page shows each call as a card: a one-line plain summary ("Open PR feature
@@ -217,7 +230,7 @@ arguments stay available as JSON. Every section has a **Raw** view with the
 exact text, and any invisible or direction-changing character (zero-width
 spaces, bidi overrides, control and tag characters) is shown as a visible
 `⟦U+202E⟧` marker, in both views. Long parts start folded; folding is only
-visual and does not block Approve.
+visual.
 
 Agent text is never trusted as markup. It is split by the lexer of
 [marked](https://github.com/markedjs/marked) (an exact-pinned npm dependency in
@@ -241,23 +254,20 @@ To update marked: `npm install --prefix pages --save-exact --ignore-scripts
 marked@X.Y.Z`, then `mage pages` and `go test ./pages`, and commit
 `package.json`, `package-lock.json` and `approvals.html` together.
 
-**Deny** is one click and can carry a reason that the agent reads
-(`approval denied: <reason>`). **Approve** asks for a confirmation. An approval
-whose arguments are too long to show in full cannot be approved from AoE, only
-denied; decide it on gatekeeper's own page or CLI. Whoever decides first wins: a
-decision made elsewhere removes the entry here, and one made here shows up in
-gatekeeper's audit log with the channel `ext:aoe-ui`.
+A call too long to show in full here is marked as cut; gatekeeper's page shows
+all of it. A decision removes the entry here, and the recent decisions name who
+made it (gatekeeper's page and its login, a notification link, the app).
 
 It needs a gatekeeper that serves `GET /pending/events` on its admin socket (the
-event stream) and the `notifications` and `session.read` capabilities, which an
-update of this plugin asks you to approve again. The worker follows the stream,
-resumes it after a drop, and shows "approvals offline" until it is back.
+event stream) and the `notifications` and `session.read` capabilities. The
+worker follows the stream, resumes it after a drop, and shows "approvals
+offline" until it is back. Without a `url` in the entries (a gatekeeper without
+a web origin) each card and pane says to decide on gatekeeper's web page or
+from its notification, and links nowhere.
 
-Who may decide: anyone logged into the AoE dashboard in read-write mode. The
-buttons are AoE plugin actions, which AoE does not gate with a passphrase step-up
-beyond the dashboard login, so treat the dashboard login as the approval
-credential. A sandboxed agent has no route to those actions: it only holds the
-credential for its own MCP servers.
+Who may decide: whoever gatekeeper lets decide on its page. Being logged into
+the AoE dashboard grants nothing here: the worker registers no plugin actions
+and never calls gatekeeper's decide routes.
 
 ## Security model and limits
 
@@ -322,7 +332,7 @@ credential for its own MCP servers.
   when the worker restarts), shows session chips and panes only for gatekeeper
   sessions this plugin registered (`aoe:<id>` labels), and a changed
   `admin_socket` setting applies at the next reconnect. The TUI shows the panes
-  read-only; the buttons exist in the web dashboard.
+  as text; their links work in the web dashboard.
 - gatekeeper answers MCP requests as `text/event-stream`; the worker sends
   `Accept: application/json, text/event-stream` and reads either form.
 - The worker sends no `initialize` before `tools/list` and `tools/call`:
@@ -336,14 +346,21 @@ credential for its own MCP servers.
 ```sh
 go run -C magefiles mage.go -w .. check   # fmt, vet, lint, race tests, build
 GATEKEEPER_SRC=/path/to/gatekeeper-mcp go run -C magefiles mage.go -w .. e2eReal
+nix-shell -p playwright-test --run 'go run -C magefiles mage.go -w .. e2eUI'
 ```
+
+`e2eUI` runs the Playwright tests in `e2e/ui` against `pages/approvals.html`,
+framed by a stub dashboard host with AoE's sandbox flags. It needs the
+`playwright` CLI with its browsers on `PATH` (nixpkgs `playwright-test`) and no
+npm install.
 
 `e2eReal` builds the worker and a gatekeeper binary (from `GATEKEEPER_SRC`,
 default `../gatekeeper-mcp`) into a temp dir and runs `e2e/` (build tag
 `realgk`): it plays the AoE host against the real worker and a real gatekeeper
 on a scratch config, loopback ports and a stdio fixture upstream: the launch
 hook, then `mcp.tools.list`, `mcp.tools.call` and `mcp.cancel` as AoE forwards
-them, including approvals, rotation and a restarted worker. It needs no network
+them, including approvals decided through gatekeeper's one-time approval page
+link, rotation and a restarted worker. It needs no network
 and never touches a running gatekeeper. It does not run a real AoE daemon.
 
 ## Testing against a real remote proxy

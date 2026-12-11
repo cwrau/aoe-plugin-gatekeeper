@@ -39,26 +39,12 @@ const prItem = {
   ],
   rule: "pr_create", tier: 2,
   requestedAt: iso(now - 40000), expiresAt: iso(now + 560000),
+  url: "https://gate.example.com/p/a1",
 };
 
-const remoteItem = {
-  id: "b2", session: "", label: "example-host · example-session",
-  tool: "mcp:example-server/restart_service", server: "example-server", name: "restart_service",
-  summary: "example-server · restart_service",
-  arguments: JSON.stringify({ service: "example-api", graceful: true }, null, 2),
-  truncated: false,
-  facts: [
-    { key: "server", value: "example-server" },
-    { key: "tool", value: "restart_service" },
-    { key: "arguments", value: JSON.stringify({ service: "example-api", graceful: true }) },
-  ],
-  rule: "mcp:example-server/*", tier: 2,
-  requestedAt: iso(now - 25000), expiresAt: iso(now + 575000),
-};
-
-const host = (variant) => {
-  const pending = variant === "remote" ? [remoteItem] : [prItem];
-  const state = { version: 1, connected: true, now: iso(now), pending, more: 0, history: [] };
+const host = () => {
+  const history = [{ id: "b2", session: "example-session", tool: "git_push", outcome: "approved", channel: "web:yubikey", reason: "", at: iso(now - 300000) }];
+  const state = { version: 1, connected: true, now: iso(now), gatekeeper: "https://gate.example.com", pending: [prItem], more: 0, history };
   return `<!doctype html><meta charset=utf-8><style>html,body{margin:0;height:100%;background:#16161e}iframe{border:0;width:100%;height:100%}</style>
 <iframe id=f sandbox="allow-scripts" src="data:text/html;base64,${Buffer.from(pageHtml).toString("base64")}"></iframe>
 <script>
@@ -81,13 +67,12 @@ addEventListener("message", (e) => {
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
 const shots = [
-  ["approval-pr", "local", { width: 960, height: 980 }],
-  ["approval-remote", "remote", { width: 960, height: 760 }],
+  ["approval-pr", { width: 960, height: 1150 }],
 ];
-for (const [name, variant, viewport] of shots) {
+for (const [name, viewport] of shots) {
   const ctx = await browser.newContext({ viewport, colorScheme: "dark", locale: "en-GB", timezoneId: "UTC", deviceScaleFactor: 1 });
   const page = await ctx.newPage();
-  await page.setContent(host(variant));
+  await page.setContent(host());
   const frame = page.frameLocator("#f");
   await frame.locator(".card").first().waitFor();
   await page.waitForTimeout(500);

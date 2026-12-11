@@ -107,6 +107,10 @@ func E2EReal() error {
 		"go", "test", "-tags", e2eTag, "-count=1", "-v", "./e2e/...")
 }
 
+func E2EUI() error {
+	return sh.RunV("playwright", "test", "-c", filepath.Join("e2e", "ui"))
+}
+
 // Check runs everything a change should be gated on, cheapest failure first.
 func Check() {
 	mg.SerialDeps(pagesDeps, Fmt, Vet, Lint, TestRace, Build)

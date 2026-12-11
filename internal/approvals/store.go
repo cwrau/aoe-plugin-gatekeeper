@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -21,13 +22,13 @@ const (
 	// maxFactBytes caps one fact value. gatekeeper itself caps MCP arguments at
 	// 16 KiB; the margin keeps a pretty-printed argument whole.
 	maxFactBytes = 20 << 10
-	// armTTL is how long an Approve click stays armed for its confirmation.
-	armTTL = 30 * time.Second
+	maxURLBytes  = 2048
 )
 
 var (
 	approvalIDPattern = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
 	sessionIDPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,120}$`)
+	plainPath         = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
 )
 
 // Fact is one gatekeeper fact of an approval that is not shown as a field.
@@ -38,8 +39,7 @@ type Item struct {
 	ID        string // gatekeeper approval id
 	SessionID string // gatekeeper session id
 	Label     string // gatekeeper session label at request time
-	Session   string // AoE session id parsed from the label, "" when it is not an "aoe:<id>" label or the session belongs to a remote host
-	Host      string // remote host of the session, "" for a session of this daemon
+	Session   string // AoE session id parsed from the label, "" when it is not an "aoe:<id>" label
 	Tool      string // "mcp:<server>/<tool>" for a proxied call, else a git or PR tool
 	Server    string // proxied calls only
 	Name      string // proxied calls only: the upstream's tool name
@@ -48,9 +48,9 @@ type Item struct {
 	Rule      string
 	Tier      int
 	// Incomplete is set when a fact or the arguments were cut to fit, so what
-	// the UI can show is not the whole call. Such an approval may be denied but
-	// never approved from AoE.
+	// the UI can show is not the whole call.
 	Incomplete bool
+	URL        string
 
 	RequestedAt, ExpiresAt time.Time
 }
@@ -74,11 +74,12 @@ type Store struct {
 	items   map[string]Item
 	history []Decision // newest first
 	last    string
-	armed   map[string]time.Time
+	foreign map[string]bool
+	origin  string
 }
 
 func NewStore() *Store {
-	return &Store{now: time.Now, items: map[string]Item{}, armed: map[string]time.Time{}}
+	return &Store{now: time.Now, items: map[string]Item{}, foreign: map[string]bool{}}
 }
 
 type wireEntry struct {
@@ -89,9 +90,12 @@ type wireEntry struct {
 	Facts        map[string]string `json:"facts"`
 	Tier         int               `json:"tier"`
 	Rule         string            `json:"rule"`
+	URL          string            `json:"url"`
 	RequestedAt  time.Time         `json:"requested_at"`
 	ExpiresAt    time.Time         `json:"expires_at"`
 }
+
+func (e wireEntry) remote() bool { return e.Facts["session_host"] != "" }
 
 type wireSnapshot struct {
 	Reset   bool        `json:"reset"`
@@ -131,6 +135,27 @@ func truncate(s string, max int) string {
 	return s[:cut] + truncationMarker
 }
 
+func pageURL(raw, id string) (link, origin string) {
+	if raw == "" || len(raw) > maxURLBytes {
+		return "", ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
+		u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.String() != raw {
+		return "", ""
+	}
+	origin, ok := strings.CutSuffix(raw, "/p/"+id)
+	if !ok || !plainPath.MatchString(u.EscapedPath()) {
+		return "", ""
+	}
+	for seg := range strings.SplitSeq(u.EscapedPath(), "/") {
+		if seg == "." || seg == ".." {
+			return "", ""
+		}
+	}
+	return raw, origin
+}
+
 func toItem(e wireEntry) (Item, error) {
 	if !approvalIDPattern.MatchString(e.ID) {
 		return Item{}, errors.New("approval entry has an invalid id")
@@ -138,11 +163,8 @@ func toItem(e wireEntry) (Item, error) {
 	it := Item{
 		ID: e.ID, SessionID: e.SessionID, Label: e.SessionLabel, Session: aoeSession(e.SessionLabel),
 		Tool: e.Tool, Rule: e.Rule, Tier: e.Tier, RequestedAt: e.RequestedAt, ExpiresAt: e.ExpiresAt,
-		Host: e.Facts["session_host"],
 	}
-	if it.Host != "" {
-		it.Session = ""
-	}
+	it.URL, _ = pageURL(e.URL, e.ID)
 	mcp := strings.HasPrefix(e.Tool, "mcp:")
 	keys := make([]string, 0, len(e.Facts))
 	for k := range e.Facts {
@@ -190,10 +212,15 @@ func (s *Store) Apply(kind, id string, data []byte) error {
 			return fmt.Errorf("snapshot: %w", err)
 		}
 		next := make(map[string]Item, len(snap.Pending))
+		foreign := map[string]bool{}
 		for _, e := range snap.Pending {
 			it, err := toItem(e)
 			if err != nil {
 				return fmt.Errorf("snapshot: %w", err)
+			}
+			if e.remote() {
+				foreign[it.ID] = true
+				continue
 			}
 			next[it.ID] = it
 		}
@@ -202,10 +229,12 @@ func (s *Store) Apply(kind, id string, data []byte) error {
 		for oldID, old := range s.items {
 			if _, kept := next[oldID]; !kept {
 				s.record(decisionOf(old, "gone", "", "", s.now()))
-				delete(s.armed, oldID)
 			}
 		}
-		s.items = next
+		s.items, s.foreign = next, foreign
+		for _, it := range s.itemsLocked() {
+			s.learnOrigin(it)
+		}
 	case "pending":
 		var e wireEntry
 		if err := json.Unmarshal(data, &e); err != nil {
@@ -217,7 +246,12 @@ func (s *Store) Apply(kind, id string, data []byte) error {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if e.remote() {
+			s.foreign[it.ID] = true
+			break
+		}
 		s.items[it.ID] = it
+		s.learnOrigin(it)
 	case "decided":
 		var d wireDecided
 		if err := json.Unmarshal(data, &d); err != nil {
@@ -228,11 +262,14 @@ func (s *Store) Apply(kind, id string, data []byte) error {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if s.foreign[d.ID] {
+			delete(s.foreign, d.ID)
+			break
+		}
 		it := s.items[d.ID] // zero when unknown: still worth a history line
 		it.ID = d.ID
 		s.record(decisionOf(it, d.Outcome, d.Channel, d.Reason, d.At))
 		delete(s.items, d.ID)
-		delete(s.armed, d.ID)
 	default:
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -252,6 +289,10 @@ func (s *Store) LastEventID() string {
 func (s *Store) Items() []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.itemsLocked()
+}
+
+func (s *Store) itemsLocked() []Item {
 	out := make([]Item, 0, len(s.items))
 	for _, it := range s.items {
 		out = append(out, it)
@@ -284,38 +325,14 @@ func (s *Store) History() []Decision {
 	return append([]Decision(nil), s.history...)
 }
 
-// Has reports whether id is a pending approval.
-func (s *Store) Has(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.items[id]
-	return ok
-}
-
-// Arm marks a pending approval as ready for its Approve confirmation. It
-// reports false for an approval that is not pending.
-func (s *Store) Arm(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.items[id]; !ok {
-		return false
+func (s *Store) learnOrigin(it Item) {
+	if it.URL != "" {
+		s.origin = strings.TrimSuffix(it.URL, "/p/"+it.ID)
 	}
-	s.armed[id] = s.now()
-	return true
 }
 
-// Armed reports whether an Approve click on id is still waiting for its
-// confirmation.
-func (s *Store) Armed(id string) bool {
+func (s *Store) Origin() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	at, ok := s.armed[id]
-	return ok && s.now().Sub(at) < armTTL
-}
-
-// Disarm cancels a pending confirmation.
-func (s *Store) Disarm(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.armed, id)
+	return s.origin
 }

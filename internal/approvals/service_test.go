@@ -101,18 +101,10 @@ func (s *fakeStream) Next() (gkclient.Event, error) {
 
 func (s *fakeStream) Close() error { s.once.Do(func() { close(s.closed) }); return nil }
 
-type decideCall struct {
-	ID      string
-	Approve bool
-	Opts    gkclient.DecideOptions
-}
-
 type fakeGK struct {
-	mu        sync.Mutex
-	streams   chan *fakeStream
-	lastIDs   []string
-	decisions []decideCall
-	decideErr error
+	mu      sync.Mutex
+	streams chan *fakeStream
+	lastIDs []string
 }
 
 func newGK() *fakeGK { return &fakeGK{streams: make(chan *fakeStream, 8)} }
@@ -124,19 +116,6 @@ func (g *fakeGK) Events(_ context.Context, last string) (EventSource, error) {
 	s := &fakeStream{ch: make(chan fed, 16), closed: make(chan struct{})}
 	g.streams <- s
 	return s, nil
-}
-
-func (g *fakeGK) Decide(_ context.Context, id string, approve bool, o gkclient.DecideOptions) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.decisions = append(g.decisions, decideCall{id, approve, o})
-	return g.decideErr
-}
-
-func (g *fakeGK) decided() []decideCall {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return append([]decideCall(nil), g.decisions...)
 }
 
 func (s *fakeStream) feed(kind, id, data string) {
@@ -414,125 +393,56 @@ func TestUnreachableGatekeeperBeforeAnyConnectionIsNotAnAlarm(t *testing.T) {
 	}
 }
 
-func armed(t *testing.T, h *fakeHost) bool {
-	t.Helper()
-	panes := h.find("ui.state.set", SlotPane, "sess-a")
-	if len(panes) == 0 {
-		return false
-	}
-	return strings.Contains(asJSON(t, panes[len(panes)-1].Params["payload"]), MethodApprove)
-}
+const oneWithURL = `{"reset":false,"pending":[{"id":"a1","session_id":"gk1","session_label":"aoe:sess-a","tool":"mcp:ha/ha_restart","facts":{"server":"ha","tool":"ha_restart","arguments":"{}"},"tier":2,"rule":"mcp_default","url":"https://gate.example.com/p/a1","requested_at":"2026-10-28T11:59:00Z","expires_at":"2026-10-28T12:09:00Z"}]}`
 
-func TestApproveNeedsTheConfirmation(t *testing.T) {
+func TestEverySurfaceLinksToGatekeepersPage(t *testing.T) {
 	h, g := newHost(), newGK()
-	svc := newService(h, g)
-	s, _ := start(t, svc, g)
-	s.feed("snapshot", "1", oneAoE)
-	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
-	ctx := context.Background()
-
-	svc.HandleAction(ctx, MethodApprove, []byte(`{"id":"a1"}`))
-	if len(g.decided()) != 0 {
-		t.Fatalf("an approve without confirmation reached gatekeeper: %+v", g.decided())
+	s, _ := start(t, newService(h, g), g)
+	s.feed("snapshot", "1", oneWithURL)
+	p := waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
+	if p["gatekeeper"] != "https://gate.example.com" {
+		t.Fatalf("page origin %v", p["gatekeeper"])
 	}
-
-	svc.HandleAction(ctx, MethodArm, []byte(`{"id":"a1","session_id":"sess-a"}`))
-	if !armed(t, h) {
-		t.Fatal("arming did not re-push the pane with the confirmation buttons")
+	if got := p["pending"].([]any)[0].(map[string]any)["url"]; got != "https://gate.example.com/p/a1" {
+		t.Fatalf("page url %v", got)
 	}
-	svc.HandleAction(ctx, MethodApprove, []byte(`{"id":"a1","session_id":"sess-a"}`))
-	d := g.decided()
-	if len(d) != 1 || d[0].ID != "a1" || !d[0].Approve || d[0].Opts.Channel != "ext:aoe-ui" {
-		t.Fatalf("%+v", d)
+	pane := h.find("ui.state.set", SlotPane, "sess-a")
+	if len(pane) != 1 || !strings.Contains(asJSON(t, pane[0].Params["payload"]), `"href":"https://gate.example.com/p/a1"`) {
+		t.Fatalf("pane %+v", pane)
 	}
 }
 
-func TestApproveWithAnExplicitConfirmationFromThePage(t *testing.T) {
+func TestTheServiceOnlyTalksToTheUI(t *testing.T) {
 	h, g := newHost(), newGK()
-	svc := newService(h, g)
-	s, _ := start(t, svc, g)
-	s.feed("snapshot", "1", oneAoE)
-	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
-	svc.HandleAction(context.Background(), MethodApprove, []byte(`{"id":"a1","confirmed":true}`))
-	if d := g.decided(); len(d) != 1 || !d[0].Approve {
-		t.Fatalf("%+v", d)
+	s, _ := start(t, newService(h, g), g)
+	s.feed("snapshot", "1", oneWithURL)
+	s.feed("decided", "2", `{"id":"a1","session_id":"gk1","outcome":"approved","channel":"web:yubikey","at":"2026-10-28T12:00:05Z"}`)
+	waitPage(t, h, func(p map[string]any) bool { return len(p["history"].([]any)) == 1 })
+	for _, c := range h.snapshot() {
+		switch c.Method {
+		case "ui.state.set", "ui.state.remove", "ui.notify", "sessions.list":
+		default:
+			t.Errorf("unexpected host call %s", c.Method)
+		}
 	}
 }
 
-func TestDenyIsOneClickAndCarriesTheReason(t *testing.T) {
+func TestARemoteHostsApprovalRaisesNothingHere(t *testing.T) {
 	h, g := newHost(), newGK()
-	svc := newService(h, g)
-	s, _ := start(t, svc, g)
-	s.feed("snapshot", "1", oneAoE)
-	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
-	svc.HandleAction(context.Background(), MethodDeny, []byte(`{"id":"a1","reason":"  not now  "}`))
-	d := g.decided()
-	if len(d) != 1 || d[0].Approve || d[0].Opts.Reason != "not now" || d[0].Opts.Channel != "ext:aoe-ui" {
-		t.Fatalf("%+v", d)
+	s, _ := start(t, newService(h, g), g)
+	s.feed("snapshot", "1", `{"reset":false,"pending":[]}`)
+	s.feed("pending", "2", `{"id":"c1","session_id":"gk9","session_label":"aoe:remote-sess","tool":"git_push","facts":{"session_host":"example-host"},"tier":2,"rule":"r","requested_at":"2026-10-28T12:00:00Z","expires_at":"2026-10-28T12:10:00Z"}`)
+	s.feed("decided", "3", `{"id":"c1","session_id":"gk9","outcome":"approved","channel":"web:phone","at":"2026-10-28T12:00:05Z"}`)
+	s.feed("decided", "4", `{"id":"zz","session_id":"gk1","outcome":"timeout","channel":"","at":"2026-10-28T12:00:06Z"}`)
+	p := waitPage(t, h, func(p map[string]any) bool { return len(p["history"].([]any)) == 1 })
+	if pendingCount(p) != 0 || p["history"].([]any)[0].(map[string]any)["id"] != "zz" {
+		t.Fatalf("%v", p)
 	}
-}
-
-func TestOverlongReasonIsCutBeforeItGoesToGatekeeper(t *testing.T) {
-	h, g := newHost(), newGK()
-	svc := newService(h, g)
-	s, _ := start(t, svc, g)
-	s.feed("snapshot", "1", oneAoE)
-	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
-	svc.HandleAction(context.Background(), MethodDeny, []byte(`{"id":"a1","reason":"`+strings.Repeat("é", 500)+`"}`))
-	d := g.decided()
-	if len(d) != 1 || len([]rune(d[0].Opts.Reason)) > 200 {
-		t.Fatalf("%d runes", len([]rune(d[0].Opts.Reason)))
+	if n := h.count("ui.notify"); n != 0 {
+		t.Fatalf("%d toasts for a remote host's approval", n)
 	}
-}
-
-func TestActionsOnUnknownOrMalformedTargetsAreIgnored(t *testing.T) {
-	h, g := newHost(), newGK()
-	svc := newService(h, g)
-	s, _ := start(t, svc, g)
-	s.feed("snapshot", "1", oneAoE)
-	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
-	ctx := context.Background()
-	for _, params := range []string{`{"id":"ffff"}`, `{"id":"../x"}`, `{}`, `not json`, `{"id":5}`} {
-		svc.HandleAction(ctx, MethodDeny, []byte(params))
-		svc.HandleAction(ctx, MethodApprove, []byte(params))
-	}
-	if d := g.decided(); len(d) != 0 {
-		t.Fatalf("%+v", d)
-	}
-	svc.HandleAction(ctx, "approval.something-else", []byte(`{"id":"a1"}`))
-	if d := g.decided(); len(d) != 0 {
-		t.Fatalf("%+v", d)
-	}
-}
-
-func TestAnAlreadyDecidedApprovalIsNotAnError(t *testing.T) {
-	h, g := newHost(), newGK()
-	g.decideErr = gkclient.ErrNotPending
-	svc := newService(h, g)
-	s, _ := start(t, svc, g)
-	s.feed("snapshot", "1", oneAoE)
-	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
-	svc.HandleAction(context.Background(), MethodDeny, []byte(`{"id":"a1"}`))
-	if n := h.count("ui.notify"); n != 1 {
-		t.Fatalf("only the new-approval toast expected, got %d notifications", n)
-	}
-}
-
-func TestAFailedDecisionTellsTheUserWithoutDetails(t *testing.T) {
-	h, g := newHost(), newGK()
-	g.decideErr = errors.New("gatekeeper admin socket: connection refused /run/user/1000/gatekeeper/admin.sock")
-	svc := newService(h, g)
-	s, _ := start(t, svc, g)
-	s.feed("snapshot", "1", oneAoE)
-	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
-	svc.HandleAction(context.Background(), MethodDeny, []byte(`{"id":"a1"}`))
-	toasts := h.find("ui.notify", "", "")
-	if len(toasts) != 2 {
-		t.Fatalf("want the approval toast plus an error toast, got %+v", toasts)
-	}
-	last := toasts[1].Params
-	if last["tone"] != "danger" || strings.Contains(asJSON(t, last), "/run/user") {
-		t.Fatalf("error toast %+v", last)
+	if n := len(h.find("ui.state.set", SlotHeader, "")); n != 0 {
+		t.Fatalf("header chip raised for a remote host's approval")
 	}
 }
 
@@ -561,80 +471,9 @@ func TestRunStopsWhenTheContextEnds(t *testing.T) {
 	cancel() // the cleanup then checks Run returned
 }
 
-func TestSubmittedActionsRunOneAtATimeInArrivalOrder(t *testing.T) {
+func TestAnOverfullPageStillCountsEveryApproval(t *testing.T) {
 	h, g := newHost(), newGK()
-	svc := newService(h, g)
-	s, _ := start(t, svc, g)
-	s.feed("snapshot", "1", oneAoE)
-	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
-
-	// An approve that comes before its arm is unconfirmed and must stay so, and
-	// the approve after the arm must go through, however fast they arrive.
-	for range 25 {
-		svc.Store.Disarm("a1")
-		g.mu.Lock()
-		g.decisions = nil
-		g.mu.Unlock()
-		svc.Submit(MethodApprove, []byte(`{"id":"a1"}`))
-		svc.Submit(MethodArm, []byte(`{"id":"a1"}`))
-		svc.Submit(MethodApprove, []byte(`{"id":"a1"}`))
-		svc.Submit(MethodRefresh, []byte(`{"id":"a1"}`))
-		drain(svc)
-		if d := g.decided(); len(d) != 1 || !d[0].Approve {
-			t.Fatalf("want exactly the approve after the arm, got %+v", d)
-		}
-	}
-}
-
-func TestSubmitDropsActionsWhenTheQueueIsFull(t *testing.T) {
-	h, g := newHost(), newGK()
-	svc := newService(h, g)
-	for range actionQueue + 10 {
-		svc.Submit(MethodRefresh, []byte(`{"id":"a1"}`)) // must not block with no consumer running
-	}
-}
-
-// drain waits until everything submitted so far has been carried out.
-func drain(s *Service) {
-	done := make(chan struct{})
-	s.actions <- actionMsg{done: done}
-	<-done
-}
-
-func incompleteSnapshot() string {
-	return `{"reset":false,"pending":[` +
-		`{"id":"a1","session_id":"gk1","session_label":"aoe:sess-a","tool":"git_commit","facts":{"message":"` + strings.Repeat("m", maxFactBytes+100) + `"},"tier":2,"rule":"r","requested_at":"2026-10-28T11:59:00Z","expires_at":"2026-10-28T12:09:00Z"},` +
-		`{"id":"b2","session_id":"gk1","session_label":"aoe:sess-a","tool":"git_commit","facts":{"message":"short"},"tier":2,"rule":"r","requested_at":"2026-10-28T11:59:30Z","expires_at":"2026-10-28T12:09:00Z"}]}`
-}
-
-func TestApproveRefusesWhatWasNotShownInFull(t *testing.T) {
-	h, g := newHost(), newGK()
-	svc := newService(h, g)
-	s, _ := start(t, svc, g)
-	s.feed("snapshot", "1", incompleteSnapshot())
-	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 2 })
-	ctx := context.Background()
-
-	// A crafted request cannot get around the page hiding the button.
-	svc.HandleAction(ctx, MethodApprove, []byte(`{"id":"a1","confirmed":true}`))
-	svc.HandleAction(ctx, MethodArm, []byte(`{"id":"a1"}`))
-	svc.HandleAction(ctx, MethodApprove, []byte(`{"id":"a1"}`))
-	if d := g.decided(); len(d) != 0 {
-		t.Fatalf("an approval cut for display was approved: %+v", d)
-	}
-	// Denying is always allowed, and a whole approval still goes through.
-	svc.HandleAction(ctx, MethodDeny, []byte(`{"id":"a1"}`))
-	svc.HandleAction(ctx, MethodApprove, []byte(`{"id":"b2","confirmed":true}`))
-	d := g.decided()
-	if len(d) != 2 || d[0].ID != "a1" || d[0].Approve || d[1].ID != "b2" || !d[1].Approve {
-		t.Fatalf("%+v", d)
-	}
-}
-
-func TestApproveRefusesAnApprovalThePageSqueezedOut(t *testing.T) {
-	h, g := newHost(), newGK()
-	svc := newService(h, g)
-	s, _ := start(t, svc, g)
+	s, _ := start(t, newService(h, g), g)
 	var entries []string
 	for i := range 30 {
 		entries = append(entries, fmt.Sprintf(`{"id":"%02x","session_id":"gk1","session_label":"aoe:sess-a","tool":"mcp:ha/x","facts":{"server":"ha","tool":"x","arguments":"%s"},"tier":2,"rule":"r","requested_at":"2026-10-28T11:%02d:00Z","expires_at":"2026-10-28T12:09:00Z"}`, i, strings.Repeat("z", 15000), i))
@@ -643,11 +482,6 @@ func TestApproveRefusesAnApprovalThePageSqueezedOut(t *testing.T) {
 	p := waitPage(t, h, func(p map[string]any) bool { return pendingCount(p)+int(p["more"].(float64)) == 30 })
 	if p["more"].(float64) == 0 {
 		t.Fatal("the scenario must overflow the page budget")
-	}
-	// The last one did not fit the page at all, so it was never shown.
-	svc.HandleAction(context.Background(), MethodApprove, []byte(`{"id":"1d","confirmed":true}`))
-	if d := g.decided(); len(d) != 0 {
-		t.Fatalf("an approval that did not fit on the page was approved: %+v", d)
 	}
 }
 
