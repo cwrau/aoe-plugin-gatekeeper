@@ -3,7 +3,6 @@ package approvals
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -27,16 +26,6 @@ const (
 	SlotPane   = "pane"
 	PaneID     = "approvals"
 	SlotPage   = "page"
-)
-
-// Worker methods the UI fires. AoE delivers them as notifications named like
-// this, with the params of the block or the page request.
-const (
-	MethodArm     = "approval.arm"
-	MethodDisarm  = "approval.disarm"
-	MethodApprove = "approval.approve"
-	MethodDeny    = "approval.deny"
-	MethodRefresh = "approval.refresh"
 )
 
 const (
@@ -108,24 +97,11 @@ func SessionBadge(items []Item) map[string]any {
 	}
 }
 
-func remoteName(it Item) string {
-	id := aoeSession(it.Label)
-	if id == "" {
-		id = it.Label
-	}
-	if id == "" {
-		return it.Host
-	}
-	return it.Host + " · " + id
-}
-
 // Toast is the ui.notify payload for a new approval. sessionTitle may be empty.
 func Toast(it Item, sessionTitle string) map[string]any {
 	who := sessionTitle
 	switch {
 	case who != "":
-	case it.Host != "":
-		who = remoteName(it)
 	case it.Session != "":
 		who = it.Session
 	case it.Label != "":
@@ -180,16 +156,9 @@ func expiry(it Item, now time.Time) (text, tone string) {
 	}
 }
 
-func action(label, method, id string, extra map[string]any) map[string]any {
-	a := map[string]any{"kind": "action", "label": label, "method": method, "params": map[string]any{"id": id}}
-	maps.Copy(a, extra)
-	return a
-}
-
 // paneItem is one approval as a pane section. argBytes caps the arguments
-// shown; an approval whose arguments were cut cannot be approved from here,
-// since the user would be approving what they did not see.
-func paneItem(it Item, armed bool, now time.Time, argBytes int) map[string]any {
+// shown.
+func paneItem(it Item, now time.Time, argBytes int) map[string]any {
 	var children []any
 	if s := Summary(it); s != it.Tool {
 		children = append(children, map[string]any{"kind": "note", "text": s})
@@ -217,28 +186,20 @@ func paneItem(it Item, armed bool, now time.Time, argBytes int) map[string]any {
 		}
 	}
 	if cut {
-		children = append(children, map[string]any{"kind": "note", "tone": "warn", "text": "Part of this call is longer than this pane shows. Open the Approvals page for the full text; it cannot be approved from here."})
+		children = append(children, map[string]any{"kind": "note", "tone": "warn", "text": "Part of this call is longer than this pane shows. The Approvals page and gatekeeper's page show all of it."})
 	}
 
-	var buttons []any
-	switch {
-	case cut:
-		buttons = []any{
-			map[string]any{"kind": "action", "label": "Open Approvals page", "href": PagePath},
-			action("Deny", MethodDeny, it.ID, map[string]any{"tone": "danger"}),
-		}
-	case armed:
-		buttons = []any{
-			action("Confirm approve", MethodApprove, it.ID, map[string]any{"variant": "primary"}),
-			action("Cancel", MethodDisarm, it.ID, nil),
-		}
-	default:
-		buttons = []any{
-			action("Approve…", MethodArm, it.ID, nil),
-			action("Deny", MethodDeny, it.ID, map[string]any{"tone": "danger"}),
-		}
+	page := map[string]any{"kind": "action", "label": "Approvals page", "href": PagePath}
+	if it.URL == "" {
+		children = append(children,
+			map[string]any{"kind": "note", "tone": "warn", "text": "Gatekeeper sent no link for this call. Decide it on gatekeeper's web page or from its notification."},
+			map[string]any{"kind": "columns", "children": []any{page}})
+	} else {
+		children = append(children, map[string]any{"kind": "columns", "children": []any{
+			map[string]any{"kind": "action", "label": "Decide on gatekeeper", "href": it.URL, "icon": "external-link", "variant": "primary", "tooltip": "Opens gatekeeper's page for this call in a new tab"},
+			page,
+		}})
 	}
-	children = append(children, map[string]any{"kind": "columns", "children": buttons})
 
 	text, tone := expiry(it, now)
 	return map[string]any{
@@ -249,11 +210,11 @@ func paneItem(it Item, armed bool, now time.Time, argBytes int) map[string]any {
 
 // SessionPane is the pane of one session's waiting approvals. It always fits
 // the host's payload cap, trimming arguments and then whole approvals.
-func SessionPane(items []Item, armed func(id string) bool, now time.Time) map[string]any {
+func SessionPane(items []Item, now time.Time) map[string]any {
 	build := func(shown []Item, argBytes, hidden int) map[string]any {
-		blocks := []any{map[string]any{"kind": "note", "text": "These tool calls wait for you. Approving runs the call exactly as shown."}}
+		blocks := []any{map[string]any{"kind": "note", "text": "These tool calls wait for a decision on gatekeeper's page. Approving there runs the call exactly as shown."}}
 		for _, it := range shown {
-			blocks = append(blocks, paneItem(it, armed(it.ID), now, argBytes))
+			blocks = append(blocks, paneItem(it, now, argBytes))
 		}
 		if hidden > 0 {
 			blocks = append(blocks, map[string]any{"kind": "note", "tone": "warn", "text": fmt.Sprintf("%d more waiting: see the Approvals page.", hidden)})
@@ -287,13 +248,14 @@ type PageItem struct {
 	Summary   string `json:"summary"`
 	Arguments string `json:"arguments"`
 	// Truncated means what the page shows is not the whole call (a long value
-	// was cut by the store or to fit the payload), so it cannot be approved.
+	// was cut by the store or to fit the payload).
 	Truncated   bool       `json:"truncated"`
 	Facts       []PageFact `json:"facts"`
 	Rule        string     `json:"rule"`
 	Tier        int        `json:"tier"`
 	RequestedAt string     `json:"requestedAt"`
 	ExpiresAt   string     `json:"expiresAt"`
+	URL         string     `json:"url"`
 }
 
 type PageFact struct {
@@ -313,12 +275,13 @@ type PageDecision struct {
 
 // PageStateView is the JSON the page reads through plugins.uiState.
 type PageStateView struct {
-	Version   int            `json:"version"`
-	Connected bool           `json:"connected"`
-	Now       string         `json:"now"`
-	Pending   []PageItem     `json:"pending"`
-	More      int            `json:"more"`
-	History   []PageDecision `json:"history"`
+	Version    int            `json:"version"`
+	Connected  bool           `json:"connected"`
+	Now        string         `json:"now"`
+	Gatekeeper string         `json:"gatekeeper"`
+	Pending    []PageItem     `json:"pending"`
+	More       int            `json:"more"`
+	History    []PageDecision `json:"history"`
 }
 
 func rfc(t time.Time) string {
@@ -332,10 +295,7 @@ func pageItem(it Item, argBytes int) PageItem {
 	p := PageItem{
 		ID: it.ID, Session: it.Session, Label: it.Label, Tool: it.Tool, Server: it.Server, Name: it.Name, Summary: Summary(it),
 		Arguments: it.Arguments, Rule: it.Rule, Tier: it.Tier, RequestedAt: rfc(it.RequestedAt), ExpiresAt: rfc(it.ExpiresAt),
-		Facts: make([]PageFact, 0, len(it.Facts)), Truncated: it.Incomplete,
-	}
-	if it.Host != "" {
-		p.Label = remoteName(it)
+		Facts: make([]PageFact, 0, len(it.Facts)), Truncated: it.Incomplete, URL: it.URL,
 	}
 	if argBytes >= 0 && len(it.Arguments) > argBytes {
 		p.Arguments, p.Truncated = truncate(it.Arguments, argBytes), true
@@ -348,10 +308,10 @@ func pageItem(it Item, argBytes int) PageItem {
 
 // PageState builds the page's state. It always fits the host's payload cap:
 // the oldest approvals keep their arguments whole for as long as the budget
-// lasts, later ones are cut (flagged, so the page will not let them be
-// approved), and what still does not fit is counted in More.
-func PageState(items []Item, history []Decision, connected bool, now time.Time) PageStateView {
-	st := PageStateView{Version: 1, Connected: connected, Now: rfc(now), Pending: []PageItem{}, History: make([]PageDecision, 0, len(history))}
+// lasts, later ones are cut (and flagged), and what still does not fit is
+// counted in More.
+func PageState(items []Item, history []Decision, origin string, connected bool, now time.Time) PageStateView {
+	st := PageStateView{Version: 1, Connected: connected, Now: rfc(now), Gatekeeper: origin, Pending: []PageItem{}, History: make([]PageDecision, 0, len(history))}
 	for _, d := range history {
 		st.History = append(st.History, PageDecision{ID: d.ID, Session: d.Session, Tool: d.Tool, Outcome: d.Outcome, Channel: d.Channel, Reason: d.Reason, At: rfc(d.At)})
 	}

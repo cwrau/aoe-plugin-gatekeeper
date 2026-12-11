@@ -59,9 +59,10 @@ func headerGone(c uiCall) bool {
 	return c.Method == "ui.state.remove" && c.Params["slot"] == "header-start"
 }
 
-// TestApprovalsThroughAoE drives the approval buttons of the dashboard against
-// a real gatekeeper: a tier 2 call waits, shows up in every surface, and is
-// approved, denied with a reason and canceled from the UI side.
+// TestApprovalsThroughAoE follows a real gatekeeper's approvals in the
+// dashboard: a tier 2 call waits and shows up in every surface, the worker
+// ignores decisions sent its way, and approving, denying and canceling happen
+// elsewhere and clear the surfaces.
 func TestApprovalsThroughAoE(t *testing.T) {
 	workerBin := absEnv(t, "GK_E2E_WORKER")
 	gkBin := absEnv(t, "GK_E2E_GATEKEEPER")
@@ -106,8 +107,8 @@ func TestApprovalsThroughAoE(t *testing.T) {
 	pane := w.awaitUIFrom(t, m, "the session pane", func(c uiCall) bool {
 		return c.Method == "ui.state.set" && c.Params["slot"] == "pane" && c.Params["session_id"] == sessionID
 	})
-	if !strings.Contains(fmt.Sprint(pane.Params["payload"]), "Approve…") {
-		t.Errorf("pane lacks the Approve button: %v", pane.Params["payload"])
+	if raw, _ := json.Marshal(pane.Params["payload"]); strings.Contains(string(raw), `"method"`) || strings.Contains(string(raw), "Approve") {
+		t.Errorf("pane offers a decision: %s", raw)
 	}
 	w.awaitUIFrom(t, m, "the session badge", func(c uiCall) bool {
 		return c.Method == "ui.state.set" && c.Params["slot"] == "row-badge" && c.Params["session_id"] == sessionID
@@ -124,22 +125,33 @@ func TestApprovalsThroughAoE(t *testing.T) {
 	if first["tool"] != "mcp:fixture/env_probe" || first["session"] != sessionID || first["rule"] == "" {
 		t.Errorf("pending entry %v", first)
 	}
-
-	// 2. Approving needs the confirmation, then the call runs with the secret.
-	m = w.mark()
-	w.notify(t, "approval.approve", map[string]any{"id": approvalID, "session_id": sessionID})
-	w.notify(t, "approval.arm", map[string]any{"id": approvalID, "session_id": sessionID})
-	w.awaitUIFrom(t, m, "the pane asking for the confirmation", func(c uiCall) bool {
-		return c.Method == "ui.state.set" && c.Params["slot"] == "pane" && strings.Contains(fmt.Sprint(c.Params["payload"]), "Confirm approve")
-	})
-	// Actions run in the order they arrived, so the unconfirmed approve was
-	// handled before the arm that has now been answered: gatekeeper must still
-	// be holding the approval.
-	if code, body := gk.admin().do(t, "GET", "/pending"); code != 200 || !strings.Contains(string(body), approvalID) {
-		t.Fatalf("an unconfirmed approve decided the approval: status %d, pending list %d bytes", code, len(body))
+	if code, body := gk.admin().do(t, "GET", "/pending"); code == 200 {
+		var listed []struct {
+			ID  string `json:"id"`
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(body, &listed)
+		for _, e := range listed {
+			if e.ID == approvalID && first["url"] != e.URL {
+				t.Errorf("page url %q, gatekeeper's entry %q", first["url"], e.URL)
+			}
+		}
 	}
+
+	// 2. The worker carries out no decision sent its way.
+	for _, method := range []string{"approval.arm", "approval.approve", "approval.deny"} {
+		w.notify(t, method, map[string]any{"id": approvalID, "session_id": sessionID, "confirmed": true})
+	}
+	if r := h.reply(t, w.call(t, "h-list", "mcp.servers.list", map[string]any{})); r.Error != nil {
+		t.Fatalf("mcp.servers.list: %v", r.Error)
+	}
+	if code, body := gk.admin().do(t, "GET", "/pending"); code != 200 || !strings.Contains(string(body), approvalID) {
+		t.Fatalf("a decision sent to the worker reached gatekeeper: status %d, pending list %d bytes", code, len(body))
+	}
+
+	// 3. Approved on gatekeeper's page, the call runs with the secret.
 	m = w.mark()
-	w.notify(t, "approval.approve", map[string]any{"id": approvalID, "session_id": sessionID})
+	gk.decide(t, approvalID, true)
 	res := h.finishCall(t, "h-a", call)
 	if want := "FIXTURE_SECRET set=true sha256=" + hex.EncodeToString(secretSum[:]); res.IsError || res.text() != want {
 		t.Errorf("approved call: isError %v", res.IsError)
@@ -147,24 +159,24 @@ func TestApprovalsThroughAoE(t *testing.T) {
 	done := w.awaitUIFrom(t, m, "the decision in the history", pageWith(func(p map[string]any) bool {
 		return len(pendingOf(p)) == 0 && len(historyOf(p)) == 1
 	}))
-	if d := historyOf(pagePayload(done))[0]; d["outcome"] != "approved" || d["channel"] != "ext:aoe-ui" {
+	if d := historyOf(pagePayload(done))[0]; d["outcome"] != "approved" || d["channel"] != "approval-page" {
 		t.Errorf("history entry %v", d)
 	}
 	w.awaitUIFrom(t, m, "the header chip to go", headerGone)
 
-	// 3. Denying with a reason: the agent reads the reason.
+	// 4. Denied on gatekeeper's page: the agent sees the denial.
 	denyID, denyCall := waitFor("h-b", map[string]any{}, "the second waiting call")
 	m = w.mark()
-	w.notify(t, "approval.deny", map[string]any{"id": denyID, "session_id": sessionID, "reason": "not now"})
-	if res := h.finishCall(t, "h-b", denyCall); !res.IsError || !strings.Contains(res.text(), "approval denied: not now") {
+	gk.decide(t, denyID, false)
+	if res := h.finishCall(t, "h-b", denyCall); !res.IsError || !strings.Contains(res.text(), "approval denied") {
 		t.Errorf("denied call: isError %v text %q", res.IsError, res.text())
 	}
 	w.awaitUIFrom(t, m, "the denial in the history", pageWith(func(p map[string]any) bool {
 		hist := historyOf(p)
-		return len(pendingOf(p)) == 0 && len(hist) == 2 && hist[0]["outcome"] == "denied" && hist[0]["reason"] == "not now"
+		return len(pendingOf(p)) == 0 && len(hist) == 2 && hist[0]["outcome"] == "denied"
 	}))
 
-	// 4. A call the agent abandons clears itself.
+	// 5. A call the agent abandons clears itself.
 	_, cancelCall := waitFor("h-c", map[string]any{}, "the third waiting call")
 	m = w.mark()
 	w.notify(t, "mcp.cancel", map[string]any{"server": "fixture", "session_id": sessionID, "request_id": "h-c"})
@@ -174,13 +186,16 @@ func TestApprovalsThroughAoE(t *testing.T) {
 		return len(pendingOf(p)) == 0 && len(hist) == 3 && hist[0]["outcome"] == "canceled"
 	}))
 
-	// 5. gatekeeper's audit names who decided; nothing secret reached the UI.
+	// 6. gatekeeper's audit names who decided; nothing secret reached the UI.
 	audit, err := os.ReadFile(gk.audit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(string(audit), `"channel":"ext:aoe-ui"`); n < 2 {
-		t.Errorf("audit shows the aoe-ui channel %d times, want the approve and the deny", n)
+	if n := strings.Count(string(audit), `"channel":"approval-page"`); n < 2 {
+		t.Errorf("audit shows the approval-page channel %d times, want the approve and the deny", n)
+	}
+	if strings.Contains(string(audit), `"channel":"ext:`) {
+		t.Error("audit shows a decision made through the admin socket")
 	}
 	var seen []string
 	for _, c := range w.uiSeen {

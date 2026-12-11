@@ -432,7 +432,7 @@ func TestRealGatekeeper(t *testing.T) {
 		}
 	}
 
-	// 5. Tier 2 blocks until approved through the admin API.
+	// 5. Tier 2 blocks until approved on gatekeeper's approval page.
 	seen := map[string]bool{}
 	probeArgs := map[string]any{}
 	probeID := h.id()
@@ -447,9 +447,7 @@ func TestRealGatekeeper(t *testing.T) {
 		t.Errorf("pending view: session match %v, facts server %q tool %q", p.SessionID == gkSession1, p.Facts["server"], p.Facts["tool"])
 	}
 	secretFree(t, "pending view", raw, map[string]string{"FIXTURE_SECRET": secret, "token": token1})
-	if code, _ := adm.do(t, "POST", "/pending/"+p.ID+"/approve"); code != http.StatusOK {
-		t.Fatalf("approve: status %d", code)
-	}
+	gk.decide(t, p.ID, true)
 	res := h.finishCall(t, probeID, probe)
 	want := "FIXTURE_SECRET set=true sha256=" + hex.EncodeToString(secretSum[:])
 	if res.IsError || res.text() != want {
@@ -460,9 +458,7 @@ func TestRealGatekeeper(t *testing.T) {
 	probeID = h.id()
 	probe = h.startCall(t, probeID, "fixture", sessionID, "env_probe", probeArgs)
 	p, _ = awaitPending(t, adm, "mcp:fixture/env_probe", seen)
-	if code, _ := adm.do(t, "POST", "/pending/"+p.ID+"/deny"); code != http.StatusOK {
-		t.Fatalf("deny: status %d", code)
-	}
+	gk.decide(t, p.ID, false)
 	if res := h.finishCall(t, probeID, probe); !res.IsError || !strings.Contains(res.text(), "approval denied") {
 		t.Errorf("denied env_probe: isError %v, text %q, want an 'approval denied' tool error", res.IsError, res.text())
 	} else {

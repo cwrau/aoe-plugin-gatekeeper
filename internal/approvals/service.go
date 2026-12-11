@@ -3,21 +3,12 @@ package approvals
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/gkclient"
 )
-
-// uiChannel is what gatekeeper's audit log shows for a decision made here.
-const uiChannel = "ext:aoe-ui"
-
-const maxReasonRunes = 200
 
 // EventSource is a gatekeeper event stream.
 type EventSource interface {
@@ -28,7 +19,6 @@ type EventSource interface {
 // Gatekeeper is the part of gatekeeper's admin API the service uses.
 type Gatekeeper interface {
 	Events(ctx context.Context, lastEventID string) (EventSource, error)
-	Decide(ctx context.Context, id string, approve bool, o gkclient.DecideOptions) error
 }
 
 // Host is the worker's request channel to AoE.
@@ -45,14 +35,9 @@ func (a adminClient) Events(ctx context.Context, last string) (EventSource, erro
 	return a.c.Events(ctx, last)
 }
 
-func (a adminClient) Decide(ctx context.Context, id string, approve bool, o gkclient.DecideOptions) error {
-	return a.c.Decide(ctx, id, approve, o)
-}
-
 // Service keeps AoE's approval surfaces in step with gatekeeper: it follows the
 // event stream, mirrors it into a Store, pushes the header chip, session
-// badges and panes and the page state, toasts new approvals, and carries out
-// the Approve and Deny buttons.
+// badges and panes and the page state, and toasts new approvals.
 type Service struct {
 	Host  Host
 	Dial  func(ctx context.Context) (Gatekeeper, error)
@@ -66,13 +51,10 @@ type Service struct {
 	Refresh time.Duration
 
 	mu            sync.Mutex // guards the fields below and serializes pushes
-	gk            Gatekeeper
 	connected     bool
 	everConnected bool
-	actions       chan actionMsg
 	pushed        map[string]string // "slot/id/session" -> last payload JSON
 	sessions      map[string]bool   // AoE sessions with a pushed badge and pane
-	whole         map[string]bool   // approvals the page showed in full at the last publish
 	notified      map[string]bool
 }
 
@@ -80,43 +62,7 @@ func NewService(host Host, dial func(ctx context.Context) (Gatekeeper, error), l
 	return &Service{
 		Host: host, Dial: dial, Log: log, Store: NewStore(), Now: time.Now,
 		After: time.After, Refresh: time.Minute,
-		actions: make(chan actionMsg, actionQueue),
-		pushed:  map[string]string{}, sessions: map[string]bool{}, notified: map[string]bool{},
-	}
-}
-
-// actionQueue is how many button presses may wait for the one that is running.
-const actionQueue = 64
-
-type actionMsg struct {
-	method string
-	params json.RawMessage
-	done   chan struct{} // tests only: closed once everything before it has run
-}
-
-// Submit queues a button press. AoE delivers presses as notifications; they
-// are carried out one at a time in the order they arrived, so an Approve cannot
-// overtake the Arm before it. A full queue drops the press and says so.
-func (s *Service) Submit(method string, params json.RawMessage) {
-	select {
-	case s.actions <- actionMsg{method: method, params: params}:
-	default:
-		s.Log.Warn("dropped an approval action: too many are waiting", "method", method)
-	}
-}
-
-func (s *Service) actionLoop(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case m := <-s.actions:
-			if m.done != nil {
-				close(m.done)
-				continue
-			}
-			s.HandleAction(ctx, m.method, m.params)
-		}
+		pushed: map[string]string{}, sessions: map[string]bool{}, notified: map[string]bool{},
 	}
 }
 
@@ -127,7 +73,6 @@ func backoff(attempt int) time.Duration {
 // Run follows gatekeeper until ctx ends, reconnecting with a growing pause and
 // resuming from the last event it applied.
 func (s *Service) Run(ctx context.Context) {
-	go s.actionLoop(ctx)
 	if s.Refresh > 0 {
 		go s.refreshLoop(ctx)
 	}
@@ -190,9 +135,6 @@ func (s *Service) follow(ctx context.Context) bool {
 	defer context.AfterFunc(ctx, func() { _ = src.Close() })()
 	defer func() { _ = src.Close() }()
 
-	s.mu.Lock()
-	s.gk = gk
-	s.mu.Unlock()
 	s.setConnected(true)
 	// Connected is itself a change the surfaces show (the offline chip), and the
 	// first event may be late or rejected, so do not wait for one.
@@ -278,7 +220,7 @@ func (s *Service) publish(ctx context.Context) {
 	}
 	for sess, its := range by {
 		s.set(ctx, SlotBadge, BadgeID, sess, SessionBadge(its), "")
-		s.set(ctx, SlotPane, PaneID, sess, SessionPane(its, s.Store.Armed, now), "")
+		s.set(ctx, SlotPane, PaneID, sess, SessionPane(its, now), "")
 	}
 	for sess := range s.sessions {
 		if _, still := by[sess]; !still {
@@ -291,14 +233,7 @@ func (s *Service) publish(ctx context.Context) {
 		s.sessions[sess] = true
 	}
 
-	page := PageState(items, s.Store.History(), s.connected, now)
-	// Remember which approvals the page showed in full: only those may be armed
-	// or approved, so a crafted request cannot approve what the user could not
-	// read.
-	s.whole = make(map[string]bool, len(page.Pending))
-	for _, p := range page.Pending {
-		s.whole[p.ID] = !p.Truncated
-	}
+	page := PageState(items, s.Store.History(), s.Store.Origin(), s.connected, now)
 	same := page
 	same.Now = "" // the clock alone is no reason to push again
 	s.set(ctx, SlotPage, PageID, "", page, mustJSON(same))
@@ -347,114 +282,4 @@ func (s *Service) remove(ctx context.Context, slot, id, session string) {
 		return
 	}
 	delete(s.pushed, k)
-}
-
-// cleanReason makes a denial reason fit gatekeeper's rules: printable, trimmed,
-// at most 200 runes.
-func cleanReason(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsPrint(r) {
-			return r
-		}
-		return ' '
-	}, s)
-	s = strings.TrimSpace(s)
-	if r := []rune(s); len(r) > maxReasonRunes {
-		s = strings.TrimSpace(string(r[:maxReasonRunes]))
-	}
-	return s
-}
-
-// HandleAction carries out a button the user pressed. The params come from
-// the page or pane and are untrusted: only an approval id the store lists is
-// acted on, and the text of every decision comes from here, not from the UI.
-func (s *Service) HandleAction(ctx context.Context, method string, params json.RawMessage) {
-	var p struct {
-		ID        string `json:"id"`
-		Confirmed bool   `json:"confirmed"`
-		Reason    string `json:"reason"`
-	}
-	if err := json.Unmarshal(params, &p); err != nil || !approvalIDPattern.MatchString(p.ID) {
-		s.Log.Warn("ignored an approval action without a usable id", "method", method)
-		return
-	}
-	switch method {
-	case MethodArm:
-		if !s.shownInFull(p.ID) {
-			s.refuseUnseen(ctx)
-			return
-		}
-		if s.Store.Arm(p.ID) {
-			s.publish(ctx)
-		}
-	case MethodDisarm:
-		s.Store.Disarm(p.ID)
-		s.publish(ctx)
-	case MethodApprove:
-		if !s.shownInFull(p.ID) {
-			s.refuseUnseen(ctx)
-			return
-		}
-		if !p.Confirmed && !s.Store.Armed(p.ID) {
-			s.Log.Warn("ignored an approve that was not confirmed")
-			s.publish(ctx)
-			return
-		}
-		s.decide(ctx, p.ID, true, "")
-	case MethodDeny:
-		s.decide(ctx, p.ID, false, cleanReason(p.Reason))
-	case MethodRefresh:
-		s.publish(ctx)
-	default:
-		s.Log.Warn("ignored an unknown approval action", "method", method)
-	}
-}
-
-// shownInFull reports whether the page showed the whole of approval id at the
-// last publish. An approval it cut or left out can be denied here, never
-// approved.
-func (s *Service) shownInFull(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.whole[id]
-}
-
-func (s *Service) refuseUnseen(ctx context.Context) {
-	s.Log.Warn("refused to approve a call that was not shown in full")
-	if _, err := s.Host.Call(ctx, "ui.notify", map[string]any{
-		"title": "Not approved", "tone": "warn",
-		"body": "This call is too long to show in full here. Deny it, or decide on gatekeeper's own page or CLI.",
-	}); err != nil {
-		s.Log.Warn("toast failed", "error", err)
-	}
-}
-
-func (s *Service) decide(ctx context.Context, id string, approve bool, reason string) {
-	if !s.Store.Has(id) {
-		s.Log.Warn("ignored a decision for an approval that is not pending")
-		return
-	}
-	s.mu.Lock()
-	gk := s.gk
-	s.mu.Unlock()
-	s.Store.Disarm(id)
-	if gk == nil {
-		s.toastError(ctx, "Gatekeeper is not connected.")
-		return
-	}
-	err := gk.Decide(ctx, id, approve, gkclient.DecideOptions{Channel: uiChannel, Reason: reason})
-	switch {
-	case errors.Is(err, gkclient.ErrNotPending):
-		// Decided elsewhere or expired; the stream says which.
-		s.publish(ctx)
-	case err != nil:
-		s.Log.Warn("recording a decision failed", "error", err)
-		s.toastError(ctx, "Gatekeeper did not accept the decision. It may be unreachable.")
-	}
-}
-
-func (s *Service) toastError(ctx context.Context, body string) {
-	if _, err := s.Host.Call(ctx, "ui.notify", map[string]any{"title": "Approval not recorded", "body": body, "tone": "danger"}); err != nil {
-		s.Log.Warn("toast failed", "error", fmt.Sprint(err))
-	}
 }

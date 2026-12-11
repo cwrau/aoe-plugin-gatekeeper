@@ -213,7 +213,6 @@ func TestPageSpeaksTheBridgeAndTheWorkersMethods(t *testing.T) {
 	for _, want := range []string{
 		"aoeBridge", "plugins.uiState", "sessions.list", "openSession", `"ready"`, "location.hash",
 		approvals.PluginID, approvals.PageID,
-		approvals.MethodApprove, approvals.MethodDeny,
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("page does not mention %q", want)
@@ -221,9 +220,16 @@ func TestPageSpeaksTheBridgeAndTheWorkersMethods(t *testing.T) {
 	}
 }
 
-func TestPageNeverApprovesWhatItCouldNotShowInFull(t *testing.T) {
+func TestPageCannotDecide(t *testing.T) {
 	p := page(t)
-	if !strings.Contains(p, "p.truncated") {
-		t.Fatal("the page must read the truncated flag of each approval and refuse to approve a truncated call")
+	for _, bad := range []string{`call("action"`, "approval.approve", "approval.deny", "approval.arm", "confirmed:"} {
+		if strings.Contains(p, bad) {
+			t.Errorf("page contains %q", bad)
+		}
+	}
+	for _, want := range []string{"p.url", "p.truncated", "state.gatekeeper"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("page does not read %s", want)
+		}
 	}
 }

@@ -2,7 +2,6 @@ package gkclient
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -176,93 +175,5 @@ func TestEventsRejectsAnOversizedEvent(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	if _, err := s.Next(); err == nil || errors.Is(err, io.EOF) {
 		t.Fatalf("want a size error, got %v", err)
-	}
-}
-
-func TestDecideApproveSendsTheChannelOnly(t *testing.T) {
-	var gotPath, gotMethod, gotType string
-	var body map[string]any
-	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath, gotMethod, gotType = r.URL.Path, r.Method, r.Header.Get("Content-Type")
-		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, &body)
-		_, _ = io.WriteString(w, `{"status":"recorded"}`)
-	}))
-	if err := c.Decide(context.Background(), "ab12", true, DecideOptions{Channel: "ext:aoe-ui", Reason: "ignored on approve"}); err != nil {
-		t.Fatal(err)
-	}
-	if gotMethod != "POST" || gotPath != "/pending/ab12/approve" || gotType != "application/json" {
-		t.Fatalf("%s %s %s", gotMethod, gotPath, gotType)
-	}
-	if len(body) != 1 || body["channel"] != "ext:aoe-ui" {
-		t.Fatalf("body %v: approve must carry the channel and no reason", body)
-	}
-}
-
-func TestDecideDenyCarriesTheReason(t *testing.T) {
-	var gotPath string
-	var body map[string]any
-	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, &body)
-		_, _ = io.WriteString(w, `{"status":"recorded"}`)
-	}))
-	if err := c.Decide(context.Background(), "ab12", false, DecideOptions{Channel: "ext:aoe-ui", Reason: "not now"}); err != nil {
-		t.Fatal(err)
-	}
-	if gotPath != "/pending/ab12/deny" || body["channel"] != "ext:aoe-ui" || body["reason"] != "not now" {
-		t.Fatalf("%s %v", gotPath, body)
-	}
-}
-
-func TestDecideDenyWithoutReasonOmitsIt(t *testing.T) {
-	var body map[string]any
-	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, &body)
-		_, _ = io.WriteString(w, `{"status":"recorded"}`)
-	}))
-	if err := c.Decide(context.Background(), "ab12", false, DecideOptions{Channel: "ext:aoe-ui"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, has := body["reason"]; has {
-		t.Fatalf("empty reason must not be sent: %v", body)
-	}
-}
-
-func TestDecideNotPendingIsATypedError(t *testing.T) {
-	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"error":"no such pending approval"}`)
-	}))
-	err := c.Decide(context.Background(), "ab12", true, DecideOptions{Channel: "ext:aoe-ui"})
-	if !errors.Is(err, ErrNotPending) {
-		t.Fatalf("want ErrNotPending, got %v", err)
-	}
-}
-
-func TestDecideOtherFailuresAreStatusErrors(t *testing.T) {
-	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-	}))
-	err := c.Decide(context.Background(), "ab12", true, DecideOptions{Channel: "ext:aoe-ui"})
-	var se *StatusError
-	if !errors.As(err, &se) || errors.Is(err, ErrNotPending) {
-		t.Fatalf("%v", err)
-	}
-}
-
-func TestDecideRejectsAnUnsafeIDWithoutARequest(t *testing.T) {
-	var hits int
-	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++ }))
-	for _, id := range []string{"", "../sessions", "a/b", "ab 12", "AB12", strings.Repeat("a", 65)} {
-		if err := c.Decide(context.Background(), id, true, DecideOptions{Channel: "ext:aoe-ui"}); err == nil {
-			t.Errorf("id %q: want error", id)
-		}
-	}
-	if hits != 0 {
-		t.Fatalf("%d requests went out for unsafe ids", hits)
 	}
 }

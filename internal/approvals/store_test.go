@@ -1,6 +1,7 @@
 package approvals
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -192,44 +193,83 @@ func TestBySessionGroupsPendingItems(t *testing.T) {
 	}
 }
 
-func TestConfirmWindowForApprove(t *testing.T) {
+func pendingWithURL(id, url string) string {
+	b, _ := json.Marshal(map[string]any{
+		"id": id, "session_id": "gk1", "session_label": "aoe:sess-a", "tool": "git_push", "facts": map[string]string{},
+		"tier": 2, "rule": "r", "url": url, "requested_at": "2026-10-28T12:00:00Z", "expires_at": "2026-10-28T12:10:00Z",
+	})
+	return string(b)
+}
+
+func TestAnApprovalCarriesGatekeepersPageForIt(t *testing.T) {
 	s := newStore()
-	mustApply(t, s, "snapshot", "1", snapshotTwo)
-	now := t0
-	s.now = func() time.Time { return now }
-	if s.Armed("a1") {
-		t.Fatal("armed before anyone armed it")
+	if s.Origin() != "" {
+		t.Fatalf("origin %q before gatekeeper sent any link", s.Origin())
 	}
-	if s.Arm("nope") {
-		t.Fatal("armed an approval that is not pending")
+	mustApply(t, s, "pending", "1", pendingWithURL("a1", "https://gate.example.com/p/a1"))
+	if it := s.Items()[0]; it.URL != "https://gate.example.com/p/a1" {
+		t.Fatalf("url %q", it.URL)
 	}
-	if !s.Arm("a1") || !s.Armed("a1") {
-		t.Fatal("arm failed")
+	if s.Origin() != "https://gate.example.com" {
+		t.Fatalf("origin %q", s.Origin())
 	}
-	now = t0.Add(armTTL - time.Second)
-	if !s.Armed("a1") {
-		t.Fatal("armed state expired too early")
-	}
-	now = t0.Add(armTTL + time.Second)
-	if s.Armed("a1") {
-		t.Fatal("armed state must lapse")
-	}
-	now = t0
-	s.Arm("a1")
-	s.Disarm("a1")
-	if s.Armed("a1") {
-		t.Fatal("disarm did not clear")
+	mustApply(t, s, "decided", "2", `{"id":"a1","session_id":"gk1","outcome":"approved","channel":"web:yubikey","at":"2026-10-28T12:00:05Z"}`)
+	if s.Origin() != "https://gate.example.com" {
+		t.Fatal("the origin must outlive the approval it came from, for links to decided approvals")
 	}
 }
 
-func TestDecidingDropsTheArmedState(t *testing.T) {
+func TestASnapshotTeachesTheOriginToo(t *testing.T) {
+	s := newStore()
+	mustApply(t, s, "snapshot", "1", `{"reset":false,"pending":[`+pendingWithURL("a1", "http://127.0.0.1:8788/gk/p/a1")+`]}`)
+	if s.Origin() != "http://127.0.0.1:8788/gk" {
+		t.Fatalf("origin %q", s.Origin())
+	}
+}
+
+func TestOnlyAPlainLinkToTheApprovalsOwnPageIsKept(t *testing.T) {
+	for _, bad := range []string{
+		"javascript:alert(1)//p/a1",
+		"data:text/html,x/p/a1",
+		"ftp://gate.example.com/p/a1",
+		"//gate.example.com/p/a1",
+		"/p/a1",
+		"https:///p/a1",
+		"https://gate.example.com/p/b2",
+		"https://gate.example.com/p/a1/",
+		"https://gate.example.com/p/a1x",
+		"https://user:pw@gate.example.com/p/a1",
+		"https://gate.example.com/p/a1?next=https://evil.example",
+		"https://gate.example.com/p/a1?",
+		"https://gate.example.com/p/a1#frag",
+		"https://gate.example.com/p/a1#",
+		"https://gate.example.com/p/a1 ",
+		"https://gate.example.com/p/a1\n",
+		"https://gate.example.com/%2e%2e/p/a1",
+		"https://gate.example.com/../p/a1",
+		"https://gate.example.com/x/./p/a1",
+		"https://gate.example.com//p/a1",
+		"https://gate.example.com/caf%C3%A9/p/a1",
+		"https://gate.example.com/" + strings.Repeat("x", maxURLBytes) + "/p/a1",
+	} {
+		s := newStore()
+		mustApply(t, s, "pending", "1", pendingWithURL("a1", bad))
+		if it := s.Items()[0]; it.URL != "" || s.Origin() != "" {
+			t.Errorf("%q: kept as url %q origin %q", bad, it.URL, s.Origin())
+		}
+	}
+}
+
+func TestAnApprovalWithoutAURLStaysListed(t *testing.T) {
 	s := newStore()
 	mustApply(t, s, "snapshot", "1", snapshotTwo)
-	s.Arm("a1")
-	mustApply(t, s, "decided", "2", `{"id":"a1","session_id":"gk1","outcome":"approved","channel":"ext:aoe-ui","at":"2026-10-28T12:00:05Z"}`)
-	mustApply(t, s, "pending", "3", `{"id":"a1","session_id":"gk1","session_label":"aoe:sess-a","tool":"git_push","facts":{},"tier":2,"rule":"r","requested_at":"2026-10-28T12:01:00Z","expires_at":"2026-10-28T12:11:00Z"}`)
-	if s.Armed("a1") {
-		t.Fatal("an armed state must not survive the decision it was for")
+	if got := ids(s.Items()); got != "a1,b2" {
+		t.Fatalf("items %q: a gatekeeper that sends no url still has its approvals shown", got)
+	}
+	for _, it := range s.Items() {
+		if it.URL != "" {
+			t.Fatalf("%+v", it)
+		}
 	}
 }
 

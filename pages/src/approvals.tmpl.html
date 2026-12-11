@@ -128,10 +128,12 @@
   button.btn { font: inherit; font-weight: 600; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; min-height: 38px; }
   button.btn:hover:not(:disabled) { border-color: var(--info); }
   button.btn.primary { background: var(--info); border-color: var(--info); color: #0e1018; }
-  button.btn.danger { color: var(--danger); border-color: var(--danger); background: transparent; }
-  button.btn:disabled { opacity: .45; cursor: not-allowed; }
-  input.reason { flex: 1 1 200px; min-width: 140px; min-height: 38px; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font: inherit; }
-  .err { color: var(--danger); font-size: 12.5px; }
+  .decide { display: grid; gap: 6px; flex: 1 1 100%; }
+  .decide .label { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .decide .row { flex-wrap: nowrap; }
+  .decide .sub { margin: 0; }
+  a.url { flex: 1; min-width: 0; font: 12.5px var(--mono); color: var(--info); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; word-break: break-all; }
+  .banner .decide { margin-top: 8px; color: var(--text); }
   table.hist { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   table.hist th, table.hist td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   table.hist th { color: var(--muted); font-weight: 600; }
@@ -174,17 +176,21 @@
 const PLUGIN_ID = "io.cwrau.gatekeeper";
 const PAGE_ID = "approvals";
 const REFRESH_MS = 2000;
-// An Approve click waits this long for its confirmation.
-const CONFIRM_MS = 15000;
-// A decision that the state does not confirm within this long is unlocked again.
-const BUSY_MS = 15000;
+const APPROVAL_ID = /^[0-9a-f]{1,64}$/;
 const BY = {
-  "ext:aoe-ui": "this page",
-  "approval-page": "phone page",
+  "ext:aoe-ui": "aoe (older plugin)",
+  "approval-page": "notification link",
   "admin-cli": "gatekeeper CLI",
   "session-revoked": "session ended",
   "": "no one",
 };
+
+function decidedBy(channel) {
+  if (channel in BY) return BY[channel];
+  if (channel.startsWith("web:")) return "gatekeeper page (" + channel.slice(4) + ")";
+  if (channel.startsWith("device:")) return "app (" + channel.slice(7) + ")";
+  return channel;
+}
 const WHY_UNFORMATTED = {
   "too-long": "This text is too long to format.",
   "long-paragraph": "A paragraph in this text is too long to format safely.",
@@ -197,7 +203,6 @@ let nextId = 0;
 const waiting = new Map();
 const channel = new MessageChannel();
 const port = channel.port1;
-const ctx = { readOnly: false, cityhall: false, link: null };
 
 port.onmessage = (event) => {
   const msg = event.data;
@@ -207,11 +212,7 @@ port.onmessage = (event) => {
       for (const [name, value] of Object.entries(msg.data.cssVars)) {
         document.documentElement.style.setProperty(name, String(value));
       }
-    } else if (msg.event === "context" && msg.data) {
-      ctx.readOnly = msg.data.readOnly === true;
-      ctx.cityhall = msg.data.cityhall === true;
-      setLink(msg.data.link);
-    } else if (msg.event === "link" && msg.data) {
+    } else if ((msg.event === "context" || msg.event === "link") && msg.data) {
       setLink(msg.data.link);
     }
     return;
@@ -249,10 +250,6 @@ function connect() {
 // ---- state
 let state = null;            // the worker's last payload
 let titles = new Map();      // AoE session id -> title
-let confirming = new Map();  // approval id -> when Approve was clicked
-let busy = new Map();        // approval id -> when a decision was sent
-let errors = new Map();      // approval id -> message
-let reasons = new Map();     // approval id -> typed denial reason (kept across redraws)
 let rawView = new Set();     // "approval/section" shown as exact text
 let unfolded = new Set();    // "approval/section" or "approval/section/…" opened past its fold
 let focusId = null;          // approval id a link asked for
@@ -352,26 +349,33 @@ function copyText(text, b) {
   else fallback();
 }
 
-// ---- actions
-function decide(method, params, id) {
-  busy.set(id, Date.now());
-  errors.delete(id);
-  confirming.delete(id);
-  render(true);
-  call("action", { method, params }).catch((e) => {
-    busy.delete(id);
-    errors.set(id, e && e.code === "read_only" ? "The dashboard is read-only." : "The decision was not sent (" + ((e && e.code) || "error") + ").");
-    render(true);
+function isPageURL(url) {
+  try {
+    const u = new URL(url);
+    return (u.protocol === "https:" || u.protocol === "http:") && u.href === url;
+  } catch (e) {
+    return false;
+  }
+}
+
+function gatekeeperLink(url, label) {
+  const box = el("div", "decide");
+  box.appendChild(el("span", "label", label));
+  const row = el("div", "row");
+  const a = el("a", "url", url);
+  a.href = url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  const cp = button("Copy link", "btn primary", () => copyText(url, cp));
+  a.addEventListener("click", (e) => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    copyText(url, cp);
   });
-}
-
-function approve(p) {
-  decide("approval.approve", { id: p.id, confirmed: true }, p.id);
-}
-
-function deny(p) {
-  const reason = (reasons.get(p.id) || "").trim();
-  decide("approval.deny", reason ? { id: p.id, reason } : { id: p.id }, p.id);
+  row.append(a, cp);
+  box.appendChild(row);
+  box.appendChild(el("p", "sub", "Paste it into a new browser tab. The session's Approvals pane has a link that opens it directly."));
+  return box;
 }
 
 // ---- markdown tree to elements
@@ -625,7 +629,7 @@ function detailsNode(p, rows) {
 }
 
 // ---- rendering
-function card(p, canDecide) {
+function card(p) {
   const c = el("article", "card" + (p.id === focusId ? " focus" : ""));
   c.dataset.id = p.id;
   const view = SafeMd.sections(p);
@@ -671,35 +675,15 @@ function card(p, canDecide) {
   for (const s of rest) secs.appendChild(sectionNode(p, s));
   c.appendChild(secs);
 
-  const isBusy = busy.has(p.id);
   const actions = el("div", "actions");
   if (p.truncated) {
-    actions.appendChild(el("span", "banner warn", "Part of this call is too long to show in full here, so it cannot be approved from this page. Deny it, or decide on gatekeeper's own approval page or CLI."));
+    actions.appendChild(el("span", "banner warn", "Part of this call is too long to show in full here. Gatekeeper's page shows all of it."));
   }
-  if (!canDecide) {
-    if (actions.childNodes.length) c.appendChild(actions);
-    return c;
+  if (typeof p.url === "string" && isPageURL(p.url)) {
+    actions.appendChild(gatekeeperLink(p.url, "Decide on gatekeeper"));
+  } else {
+    actions.appendChild(el("span", "banner warn", "Gatekeeper sent no link for this call. Decide it on gatekeeper's web page or from its notification."));
   }
-  if (!p.truncated) {
-    if (confirming.has(p.id)) {
-      actions.appendChild(button("Confirm approve", "btn primary", () => approve(p), isBusy));
-      actions.appendChild(button("Cancel", "btn", () => { confirming.delete(p.id); render(true); }, isBusy));
-    } else {
-      actions.appendChild(button("Approve…", "btn", () => { confirming.set(p.id, Date.now()); render(true); }, isBusy));
-    }
-  }
-  const input = el("input", "reason");
-  input.type = "text";
-  input.maxLength = 200;
-  input.placeholder = "Reason shown to the agent (optional)";
-  input.setAttribute("aria-label", "Reason shown to the agent");
-  input.value = reasons.get(p.id) || "";
-  input.dataset.key = "reason-" + p.id;
-  input.addEventListener("input", () => reasons.set(p.id, input.value));
-  actions.appendChild(input);
-  actions.appendChild(button("Deny", "btn danger", () => deny(p), isBusy));
-  if (isBusy) actions.appendChild(el("span", "sub", "waiting for gatekeeper…"));
-  if (errors.has(p.id)) actions.appendChild(el("span", "err", errors.get(p.id)));
   c.appendChild(actions);
   return c;
 }
@@ -725,7 +709,7 @@ function historyTable(rows) {
     const o = el("td");
     o.appendChild(outcomeChip(d));
     tr.appendChild(o);
-    tr.appendChild(el("td", "hide-sm", d.channel in BY ? BY[d.channel] : d.channel));
+    tr.appendChild(el("td", "hide-sm", decidedBy(d.channel || "")));
     tr.appendChild(el("td", "", d.reason || ""));
     t.appendChild(tr);
   }
@@ -734,24 +718,24 @@ function historyTable(rows) {
 
 function render(force) {
   if (!state) return;
-  const key = JSON.stringify([state, [...confirming.keys()], [...busy.keys()], [...errors], ctx, focusId, [...titles], [...rawView], [...unfolded]]);
+  const key = JSON.stringify([state, focusId,[...titles], [...rawView], [...unfolded]]);
   if (!force && key === lastKey) return;
   lastKey = key;
 
-  const typing = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
   const status = document.getElementById("status");
   status.textContent = state.connected ? "connected" : "gatekeeper offline";
   status.className = "chip " + (state.connected ? "success" : "danger");
 
   const notice = document.getElementById("notice");
   notice.replaceChildren();
-  if (!state.connected) notice.appendChild(el("div", "banner danger", "Cannot reach gatekeeper, so what is waiting is not shown and nothing can be decided here. Use the phone page or the gatekeeper CLI."));
-  else if (ctx.readOnly || ctx.cityhall) notice.appendChild(el("div", "banner warn", "The dashboard is read-only: you can look, but not decide."));
+  if (!state.connected) notice.appendChild(el("div", "banner danger", "Cannot reach gatekeeper, so what is waiting is not shown here."));
   if (focusId && !state.pending.some((p) => p.id === focusId) && !state.history.some((d) => d.id === focusId)) {
-    notice.appendChild(el("div", "banner info", "The approval this link points to is no longer waiting and is not in the recent decisions."));
+    const missing = el("div", "banner info", "The approval this link points to is not listed here: it is no longer waiting, belongs to another machine, or this page has not seen it yet.");
+    const there = typeof state.gatekeeper === "string" && APPROVAL_ID.test(focusId) ? state.gatekeeper + "/p/" + focusId : "";
+    if (isPageURL(there)) missing.appendChild(gatekeeperLink(there, "Open it on gatekeeper"));
+    notice.appendChild(missing);
   }
 
-  const canDecide = state.connected && !ctx.readOnly && !ctx.cityhall;
   const count = document.getElementById("count");
   count.textContent = state.pending.length + (state.more ? "+" + state.more : "");
   count.hidden = !state.pending.length;
@@ -761,14 +745,14 @@ function render(force) {
   for (const p of state.pending) {
     // One call that cannot be drawn must not take the others down with it.
     try {
-      cards.appendChild(card(p, canDecide));
+      cards.appendChild(card(p));
     } catch (e) {
-      cards.appendChild(el("div", "banner warn", "Approval " + String(p && p.id) + " could not be displayed. Decide it on the phone page or the gatekeeper CLI."));
+      cards.appendChild(el("div", "banner warn", "Approval " + String(p && p.id) + " could not be displayed. Decide it on gatekeeper's web page."));
     }
   }
   const more = document.getElementById("more");
   more.replaceChildren();
-  if (state.more) more.appendChild(el("div", "banner warn", state.more + " more waiting that do not fit here. Decide these on the phone page or the gatekeeper CLI."));
+  if (state.more) more.appendChild(el("div", "banner warn", state.more + " more waiting that do not fit here. Gatekeeper's web page lists them all."));
 
   const history = document.getElementById("history");
   history.replaceChildren();
@@ -780,10 +764,6 @@ function render(force) {
 
   document.getElementById("meta").textContent = "updated " + new Date().toLocaleTimeString();
 
-  if (typing) {
-    const again = document.querySelector('[data-key="' + typing + '"]');
-    if (again) again.focus();
-  }
   if (focusId && !focusScrolled) {
     const target = document.querySelector('.card[data-id="' + focusId + '"]') || document.querySelector("tr.focus");
     if (target) {
@@ -801,11 +781,6 @@ function tickCountdowns() {
       if (fill) fill.style.width = Math.round(fractionLeft(p) * 100) + "%";
     }
   }
-  const now = Date.now();
-  let changed = false;
-  for (const [id, at] of confirming) if (now - at > CONFIRM_MS) { confirming.delete(id); changed = true; }
-  for (const [id, at] of busy) if (now - at > BUSY_MS) { busy.delete(id); changed = true; }
-  if (changed) render(true);
 }
 
 function readState(reply) {
@@ -825,9 +800,6 @@ async function refresh() {
       titles = new Map((sessions.sessions || sessions).map((s) => [s.id, s.title || s.id]));
     }
     const stillPending = new Set(next.pending.map((p) => p.id));
-    for (const id of [...busy.keys()]) if (!stillPending.has(id)) busy.delete(id);
-    for (const id of [...confirming.keys()]) if (!stillPending.has(id)) confirming.delete(id);
-    for (const id of [...reasons.keys()]) if (!stillPending.has(id)) reasons.delete(id);
     for (const set of [rawView, unfolded]) for (const k of [...set]) if (!stillPending.has(k.split("/")[0])) set.delete(k);
     state = next;
     render();

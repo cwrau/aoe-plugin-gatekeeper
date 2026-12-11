@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,10 +20,6 @@ const maxEventBytes = 1 << 20
 
 // eventIDPattern is a gatekeeper event id: a number that only goes up.
 var eventIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
-
-// ErrNotPending is gatekeeper's answer when an approval was already decided,
-// expired or canceled.
-var ErrNotPending = errors.New("approval not pending")
 
 // Event is one server-sent event of GET /pending/events.
 type Event struct {
@@ -135,38 +130,4 @@ func (s *EventStream) readLine(limit int) (string, error) {
 			return "", err
 		}
 	}
-}
-
-// DecideOptions are the optional parts of an approval decision. Channel names
-// who decided in gatekeeper's audit log (it must start with "ext:"); Reason is
-// shown to the agent on a denial and is ignored on an approval.
-type DecideOptions struct {
-	Channel string
-	Reason  string
-}
-
-// Decide approves or denies a pending approval. ErrNotPending means someone
-// else decided first, it expired, or its call was canceled.
-func (c *Client) Decide(ctx context.Context, id string, approve bool, o DecideOptions) error {
-	if !idPattern.MatchString(id) {
-		return errInvalidID
-	}
-	body := map[string]string{}
-	if o.Channel != "" {
-		body["channel"] = o.Channel
-	}
-	if !approve && o.Reason != "" {
-		body["reason"] = o.Reason
-	}
-	verb := "deny"
-	if approve {
-		verb = "approve"
-	}
-	var raw json.RawMessage
-	err := c.do(ctx, http.MethodPost, "/pending/"+id+"/"+verb, body, &raw)
-	var se *StatusError
-	if errors.As(err, &se) && se.Code == http.StatusNotFound {
-		return ErrNotPending
-	}
-	return err
 }

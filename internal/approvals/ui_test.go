@@ -147,48 +147,59 @@ func actions(t *testing.T, pane map[string]any) map[string]map[string]any {
 	t.Helper()
 	out := map[string]map[string]any{}
 	walk(blocksOf(t, pane), func(b map[string]any) {
-		if method, ok := b["method"].(string); b["kind"] == "action" && ok {
-			out[method] = b // link-out buttons have no method
+		if _, has := b["method"]; has {
+			t.Errorf("block %v fires a worker method; the plugin must not decide", b)
+		}
+		if b["kind"] == "action" {
+			out[b["label"].(string)] = b
 		}
 	})
 	return out
 }
 
-func TestSessionPaneOffersArmAndDenyUntilArmed(t *testing.T) {
-	pane := SessionPane([]Item{item("a1")}, func(string) bool { return false }, t0)
+func withURL(it Item) Item {
+	it.URL = "https://gate.example.com/p/" + it.ID
+	return it
+}
+
+func TestSessionPaneLinksToGatekeepersPageForTheDecision(t *testing.T) {
+	pane := SessionPane([]Item{withURL(item("a1"))}, t0)
 	if pane["title"] != "Approvals" || pane["default_location"] != "right" {
 		t.Fatalf("%v", pane)
 	}
 	acts := actions(t, pane)
-	if len(acts) != 2 || acts["approval.arm"] == nil || acts["approval.deny"] == nil {
-		t.Fatalf("unarmed actions: %v", acts)
+	if len(acts) != 2 {
+		t.Fatalf("actions %v", acts)
 	}
-	for method, a := range acts {
-		p, _ := a["params"].(map[string]any)
-		if p["id"] != "a1" {
-			t.Errorf("%s: params %v", method, a["params"])
+	decide := acts["Decide on gatekeeper"]
+	if decide["href"] != "https://gate.example.com/p/a1" || decide["variant"] != "primary" {
+		t.Fatalf("decide link %v", decide)
+	}
+	if acts["Approvals page"]["href"] != PagePath {
+		t.Fatalf("page link %v", acts["Approvals page"])
+	}
+	for _, bad := range []string{"Approve", "Deny", "Confirm"} {
+		if strings.Contains(asJSON(t, pane), `"label":"`+bad) {
+			t.Errorf("pane still offers %s", bad)
 		}
-	}
-	if acts["approval.deny"]["tone"] != "danger" {
-		t.Errorf("deny must look destructive: %v", acts["approval.deny"])
 	}
 }
 
-func TestSessionPaneAsksForConfirmationOnceArmed(t *testing.T) {
-	pane := SessionPane([]Item{item("a1")}, func(id string) bool { return id == "a1" }, t0)
+func TestSessionPaneWithoutAURLSaysWhereToDecide(t *testing.T) {
+	pane := SessionPane([]Item{item("a1")}, t0)
 	acts := actions(t, pane)
-	if len(acts) != 2 || acts["approval.approve"] == nil || acts["approval.disarm"] == nil {
-		t.Fatalf("armed actions: %v", acts)
+	if len(acts) != 1 || acts["Approvals page"] == nil {
+		t.Fatalf("actions %v", acts)
 	}
-	if acts["approval.approve"]["variant"] != "primary" {
-		t.Errorf("confirm must stand out: %v", acts["approval.approve"])
+	if !strings.Contains(asJSON(t, pane), "Decide it on gatekeeper's web page or from its notification") {
+		t.Fatalf("pane does not say where to decide: %s", asJSON(t, pane))
 	}
 }
 
 func TestSessionPaneShowsArgumentsInsideAFenceTheyCannotCloseEarly(t *testing.T) {
 	it := item("a1")
 	it.Arguments = "{\"cmd\": \"````\\n```\\nrm\"}"
-	pane := SessionPane([]Item{it}, func(string) bool { return false }, t0)
+	pane := SessionPane([]Item{it}, t0)
 	var md string
 	walk(blocksOf(t, pane), func(b map[string]any) {
 		if b["kind"] == "markdown" {
@@ -212,7 +223,7 @@ func TestSessionPaneShowsArgumentsInsideAFenceTheyCannotCloseEarly(t *testing.T)
 func TestSessionPaneTruncatesLongArgumentsAndPointsToThePage(t *testing.T) {
 	it := item("a1")
 	it.Arguments = strings.Repeat("x", paneArgumentBytes*3)
-	pane := SessionPane([]Item{it}, func(string) bool { return false }, t0)
+	pane := SessionPane([]Item{it}, t0)
 	raw := asJSON(t, pane)
 	if strings.Count(raw, "x") > paneArgumentBytes+10 {
 		t.Fatalf("arguments not truncated: %d x", strings.Count(raw, "x"))
@@ -229,37 +240,43 @@ func TestSessionPaneStaysUnderTheHostCap(t *testing.T) {
 		it.Arguments = strings.Repeat("y", maxFactBytes)
 		items = append(items, it)
 	}
-	pane := SessionPane(items, func(string) bool { return false }, t0)
+	pane := SessionPane(items, t0)
 	if n := len(asJSON(t, pane)); n > payloadBudget {
 		t.Fatalf("pane payload %d bytes, over the %d budget", n, payloadBudget)
 	}
 }
 
 func TestPageStateCarriesPendingAndHistory(t *testing.T) {
-	hist := []Decision{{ID: "z9", Tool: "git_push", Session: "sess-a", Outcome: "approved", Channel: "ext:aoe-ui", At: t0}}
-	st := PageState([]Item{item("a1")}, hist, true, t0)
+	hist := []Decision{{ID: "z9", Tool: "git_push", Session: "sess-a", Outcome: "approved", Channel: "web:yubikey", At: t0}}
+	it := item("a1")
+	it.URL = "https://gate.example.com/p/a1"
+	st := PageState([]Item{it}, hist, "https://gate.example.com", true, t0)
 	var got struct {
-		Version   int  `json:"version"`
-		Connected bool `json:"connected"`
-		Now       string
-		Pending   []struct {
-			ID, Session, Tool, Server, Name, Arguments, Rule string
-			Tier                                             int
-			RequestedAt                                      string `json:"requestedAt"`
-			ExpiresAt                                        string `json:"expiresAt"`
+		Version    int  `json:"version"`
+		Connected  bool `json:"connected"`
+		Now        string
+		Gatekeeper string `json:"gatekeeper"`
+		Pending    []struct {
+			ID, Session, Tool, Server, Name, Arguments, Rule, URL string
+			Tier                                                  int
+			RequestedAt                                           string `json:"requestedAt"`
+			ExpiresAt                                             string `json:"expiresAt"`
 		}
 		History []struct{ ID, Outcome, Channel, Tool string }
 	}
 	if err := json.Unmarshal([]byte(asJSON(t, st)), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Version != 1 || !got.Connected || got.Now != t0.Format(time.RFC3339) {
+	if got.Version != 1 || !got.Connected || got.Now != t0.Format(time.RFC3339) || got.Gatekeeper != "https://gate.example.com" {
 		t.Fatalf("%+v", got)
 	}
 	if len(got.Pending) != 1 || got.Pending[0].ID != "a1" || got.Pending[0].Session != "sess-a" || got.Pending[0].Name != "ha_restart" || got.Pending[0].ExpiresAt != t0.Add(9*time.Minute).Format(time.RFC3339) {
 		t.Fatalf("%+v", got.Pending)
 	}
-	if len(got.History) != 1 || got.History[0].Outcome != "approved" || got.History[0].Channel != "ext:aoe-ui" {
+	if got.Pending[0].URL != "https://gate.example.com/p/a1" {
+		t.Fatalf("url %q", got.Pending[0].URL)
+	}
+	if len(got.History) != 1 || got.History[0].Outcome != "approved" || got.History[0].Channel != "web:yubikey" {
 		t.Fatalf("%+v", got.History)
 	}
 }
@@ -272,7 +289,7 @@ func TestPageStateIsAlwaysUnderTheHostCapAndKeepsTheOldestFirst(t *testing.T) {
 		it.Arguments = strings.Repeat("z", maxFactBytes)
 		items = append(items, it)
 	}
-	st := PageState(items, nil, true, t0)
+	st := PageState(items, nil, "", true, t0)
 	raw := asJSON(t, st)
 	if len(raw) > payloadBudget {
 		t.Fatalf("page state %d bytes, over the %d budget", len(raw), payloadBudget)
@@ -303,7 +320,7 @@ func TestPageStateIsAlwaysUnderTheHostCapAndKeepsTheOldestFirst(t *testing.T) {
 }
 
 func TestPageStateKeepsShortArgumentsWhole(t *testing.T) {
-	st := PageState([]Item{item("a1")}, nil, true, t0)
+	st := PageState([]Item{item("a1")}, nil, "", true, t0)
 	raw := asJSON(t, st)
 	if !strings.Contains(raw, `\"force\": true`) || strings.Contains(raw, `"truncated":true`) {
 		t.Fatalf("%s", raw)
@@ -311,7 +328,7 @@ func TestPageStateKeepsShortArgumentsWhole(t *testing.T) {
 }
 
 func TestPageStateReportsAnOfflineStream(t *testing.T) {
-	if raw := asJSON(t, PageState(nil, nil, false, t0)); !strings.Contains(raw, `"connected":false`) {
+	if raw := asJSON(t, PageState(nil, nil, "", false, t0)); !strings.Contains(raw, `"connected":false`) {
 		t.Fatalf("%s", raw)
 	}
 }
@@ -319,39 +336,42 @@ func TestPageStateReportsAnOfflineStream(t *testing.T) {
 func TestPageItemIsFlaggedWhenTheStoreCutIt(t *testing.T) {
 	it := item("a1")
 	it.Incomplete = true
-	st := PageState([]Item{it}, nil, true, t0)
+	st := PageState([]Item{it}, nil, "", true, t0)
 	if len(st.Pending) != 1 || !st.Pending[0].Truncated {
 		t.Fatalf("an item the store already cut must read as truncated on the page: %+v", st.Pending)
 	}
-	whole := PageState([]Item{item("a1")}, nil, true, t0)
+	whole := PageState([]Item{item("a1")}, nil, "", true, t0)
 	if whole.Pending[0].Truncated {
 		t.Fatal("a whole item flagged as truncated")
 	}
 }
 
 func TestPageStateNamesTheFlagTruncated(t *testing.T) {
-	raw := asJSON(t, PageState([]Item{item("a1")}, nil, true, t0))
+	raw := asJSON(t, PageState([]Item{item("a1")}, nil, "", true, t0))
 	if !strings.Contains(raw, `"truncated":false`) || strings.Contains(raw, "rgumentsTruncated") {
 		t.Fatalf("%s", raw)
 	}
 }
 
-func TestSessionPaneOffersNoApproveWhenAFactWasClipped(t *testing.T) {
-	it := item("a1")
+func TestSessionPaneSaysWhenAFactWasClippedAndStillLinks(t *testing.T) {
+	it := withURL(item("a1"))
 	it.Tool, it.Server, it.Name, it.Arguments = "git_commit", "", "", ""
 	it.Facts = []Fact{{Key: "message", Value: strings.Repeat("m", paneFactRunes+50)}}
-	acts := actions(t, SessionPane([]Item{it}, func(string) bool { return false }, t0))
-	if acts[MethodArm] != nil || acts[MethodApprove] != nil || acts[MethodDeny] == nil {
-		t.Fatalf("a clipped fact must leave only Deny: %v", acts)
+	pane := SessionPane([]Item{it}, t0)
+	if !strings.Contains(asJSON(t, pane), "longer than this pane shows") {
+		t.Fatal("a clipped fact must be flagged")
+	}
+	if actions(t, pane)["Decide on gatekeeper"]["href"] != it.URL {
+		t.Fatal("a clipped call is still decided on gatekeeper's page, which shows all of it")
 	}
 }
 
-func TestSessionPaneOffersNoApproveForAnIncompleteItem(t *testing.T) {
-	it := item("a1")
+func TestSessionPaneFlagsAnIncompleteItem(t *testing.T) {
+	it := withURL(item("a1"))
 	it.Incomplete = true
-	acts := actions(t, SessionPane([]Item{it}, func(string) bool { return true }, t0))
-	if acts[MethodArm] != nil || acts[MethodApprove] != nil || acts[MethodDeny] == nil {
-		t.Fatalf("an item the store cut must leave only Deny, armed or not: %v", acts)
+	pane := SessionPane([]Item{it}, t0)
+	if !strings.Contains(asJSON(t, pane), "longer than this pane shows") {
+		t.Fatal("an item the store cut must be flagged")
 	}
 }
 
@@ -440,7 +460,7 @@ func TestToastAndPageCarryTheSummary(t *testing.T) {
 	if got := Toast(item("a1"), "Refactor billing")["body"]; got != "Refactor billing: ha · ha_restart" {
 		t.Fatalf("toast body %q", got)
 	}
-	st := PageState([]Item{item("a1")}, nil, true, t0)
+	st := PageState([]Item{item("a1")}, nil, "", true, t0)
 	if st.Pending[0].Summary != "ha · ha_restart" {
 		t.Fatalf("page summary %q", st.Pending[0].Summary)
 	}

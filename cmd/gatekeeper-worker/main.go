@@ -62,27 +62,21 @@ func runApprovals(ctx context.Context, svc *approvals.Service, call callFunc, lo
 // mcp.session.servers is left unanswered on purpose: AoE treats
 // method-not-found as "serves nothing".
 //
-// It also registers the approval buttons (approval.arm, .disarm, .approve,
-// .deny, .refresh) AoE forwards from the dashboard, and returns the approvals
-// service, which the caller starts with Run: it follows gatekeeper's event
-// stream and keeps the UI in step.
+// It returns the approvals service, which the caller starts with Run: it
+// follows gatekeeper's event stream and keeps the UI in step.
 func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) *approvals.Service {
 	store := tokens.New(conn.Call)
 	conn.Handle("mcp.rewrite", newService(conn, store, getenv, logger).Rewrite)
 	conn.Handle("mcp.servers.list", listServers)
 	proxy.New(store, func(ctx context.Context) (string, error) { return loadMCPURL(ctx, conn.Call) }).Register(conn)
 
-	svc := approvals.NewService(conn, func(ctx context.Context) (approvals.Gatekeeper, error) {
+	return approvals.NewService(conn, func(ctx context.Context) (approvals.Gatekeeper, error) {
 		sock, err := loadAdminSocket(ctx, conn.Call, getenv)
 		if err != nil {
 			return nil, err
 		}
 		return approvals.NewGatekeeper(gkclient.New(sock)), nil
 	}, logger)
-	for _, method := range []string{approvals.MethodArm, approvals.MethodDisarm, approvals.MethodApprove, approvals.MethodDeny, approvals.MethodRefresh} {
-		conn.OnNotifyOrdered(method, func(params json.RawMessage) { svc.Submit(method, params) })
-	}
-	return svc
 }
 
 func main() {

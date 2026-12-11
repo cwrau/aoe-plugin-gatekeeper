@@ -108,6 +108,7 @@ func secretFree(t *testing.T, label, out string, secrets map[string]string) {
 
 type gatekeeper struct {
 	dir, socket, audit, mcpURL string
+	notifyLog                  string
 	work                       string // a real directory used as the sandbox mount host path
 	out                        syncBuffer
 	cmd                        *exec.Cmd
@@ -116,8 +117,9 @@ type gatekeeper struct {
 }
 
 // startGatekeeper writes a config from scratch into a fresh mktemp dir and
-// starts bin on it. Nothing in it points at the user's live gatekeeper, and no
-// notification channel is configured. Everything is torn down by t.Cleanup.
+// starts bin on it. Nothing in it points at the user's live gatekeeper, and the
+// only notification channel is a file in that dir. Everything is torn down by
+// t.Cleanup.
 func startGatekeeper(t *testing.T, bin, policy string) *gatekeeper {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "gke2e-")
@@ -126,11 +128,12 @@ func startGatekeeper(t *testing.T, bin, policy string) *gatekeeper {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	g := &gatekeeper{
-		dir:    dir,
-		socket: filepath.Join(dir, "run", "admin.sock"),
-		audit:  filepath.Join(dir, "state", "audit.jsonl"),
-		work:   filepath.Join(dir, "work"),
-		exited: make(chan struct{}),
+		dir:       dir,
+		socket:    filepath.Join(dir, "run", "admin.sock"),
+		audit:     filepath.Join(dir, "state", "audit.jsonl"),
+		work:      filepath.Join(dir, "work"),
+		notifyLog: filepath.Join(dir, "notify.log"),
+		exited:    make(chan struct{}),
 	}
 	if len(g.socket) >= 100 {
 		t.Fatalf("scratch socket path is %d bytes, want < 100", len(g.socket))
@@ -155,10 +158,14 @@ approval:
 audit_path: %s
 sessions_path: %s
 state_db: %s
+notify_command:
+  - /bin/sh
+  - -c
+  - printf '%%s %%s\n' "$GATEKEEPER_APPROVAL_ID" "$GATEKEEPER_URL" >> %s
 upstreams:
   path: /usr/bin:/bin
 %s`, mcpPort, apprPort, g.socket, apprPort, g.audit,
-		filepath.Join(dir, "state", "sessions.json"), filepath.Join(dir, "state", "gatekeeper.db"), policy)
+		filepath.Join(dir, "state", "sessions.json"), filepath.Join(dir, "state", "gatekeeper.db"), g.notifyLog, policy)
 	cfgPath := filepath.Join(dir, "etc", "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -239,6 +246,39 @@ func (a adminClient) do(t *testing.T, method, path string) (int, []byte) {
 	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, b
+}
+
+func (g *gatekeeper) decide(t *testing.T, approvalID string, approve bool) {
+	t.Helper()
+	var link string
+	poll(t, "the notification of approval "+approvalID, 15*time.Second, func() bool {
+		b, _ := os.ReadFile(g.notifyLog)
+		for line := range strings.Lines(string(b)) {
+			if id, u, ok := strings.Cut(strings.TrimSpace(line), " "); ok && id == approvalID {
+				link = u
+				return true
+			}
+		}
+		return false
+	})
+	decision := "deny"
+	if approve {
+		decision = "approve"
+	}
+	req, err := http.NewRequest(http.MethodPost, link, strings.NewReader("decision="+decision))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "http://"+req.URL.Host)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("approval page: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("approval page answered %d to %s", resp.StatusCode, decision)
+	}
 }
 
 // ---- AoE host playing the plugin worker ----

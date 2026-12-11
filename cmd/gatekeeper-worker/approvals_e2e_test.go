@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +18,7 @@ import (
 )
 
 // fakeApprovals is gatekeeper's approval side on a unix socket: an event stream
-// the test feeds and the two decide endpoints, reported on posted.
+// the test feeds, and any POST under /pending reported on posted.
 type fakeApprovals struct {
 	events chan string // raw SSE blocks
 	opened chan string // Last-Event-ID of each stream connect
@@ -192,7 +191,7 @@ func (h *hostSim) notify(t *testing.T, method, params string) {
 	}
 }
 
-const e2eSnapshot = `{"reset":false,"pending":[{"id":"a1","session_id":"gk1","session_label":"aoe:sess-a","tool":"mcp:ha/ha_restart","facts":{"server":"ha","tool":"ha_restart","arguments":"{}"},"tier":2,"rule":"mcp_default","requested_at":"2026-10-28T11:59:00Z","expires_at":"2099-10-28T12:09:00Z"}]}`
+const e2eSnapshot = `{"reset":false,"pending":[{"id":"a1","session_id":"gk1","session_label":"aoe:sess-a","tool":"mcp:ha/ha_restart","facts":{"server":"ha","tool":"ha_restart","arguments":"{}"},"tier":2,"rule":"mcp_default","url":"https://gate.example.com/p/a1","requested_at":"2026-10-28T11:59:00Z","expires_at":"2099-10-28T12:09:00Z"}]}`
 
 func TestWorkerFollowsGatekeeperAndPushesTheApprovalSurfaces(t *testing.T) {
 	gk, sock := startFakeApprovals(t)
@@ -215,26 +214,27 @@ func TestWorkerFollowsGatekeeperAndPushesTheApprovalSurfaces(t *testing.T) {
 	}
 }
 
-func TestWorkerCarriesOutADenyFromTheUI(t *testing.T) {
+func TestWorkerNeverDecides(t *testing.T) {
 	gk, sock := startFakeApprovals(t)
 	sockJSON, _ := json.Marshal(sock)
 	h := startHostSim(t, map[string]string{"admin_socket": string(sockJSON)})
 	gk.feed("snapshot", "500", e2eSnapshot)
-	h.await(t, "the page state with the approval", pageWithApprovals)
-
-	h.notify(t, "approval.deny", `{"id":"a1","session_id":"sess-a","reason":"not now"}`)
-	select {
-	case p := <-gk.posted:
-		if p.Path != "/pending/a1/deny" || !strings.Contains(p.Body, `"channel":"ext:aoe-ui"`) || !strings.Contains(p.Body, `"reason":"not now"`) {
-			t.Fatalf("%+v", p)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the deny never reached gatekeeper")
+	page := h.await(t, "the page state with the approval", pageWithApprovals)
+	item := page.Params["payload"].(map[string]any)["pending"].([]any)[0].(map[string]any)
+	if item["url"] != "https://gate.example.com/p/a1" {
+		t.Fatalf("page item url %v", item["url"])
 	}
 
-	// gatekeeper's decided event is what clears the surfaces.
-	gk.feed("decided", "501", `{"id":"a1","session_id":"gk1","outcome":"denied","channel":"ext:aoe-ui","reason":"not now","at":"2026-10-28T12:00:05Z"}`)
+	for _, method := range []string{"approval.arm", "approval.approve", "approval.deny"} {
+		h.notify(t, method, `{"id":"a1","session_id":"sess-a","confirmed":true,"reason":"not now"}`)
+	}
+	gk.feed("decided", "501", `{"id":"a1","session_id":"gk1","outcome":"approved","channel":"web:yubikey","at":"2026-10-28T12:00:05Z"}`)
 	h.await(t, "the header chip to go", func(c hostCall) bool { return c.Method == "ui.state.remove" && c.Params["slot"] == "header-start" })
+	select {
+	case p := <-gk.posted:
+		t.Fatalf("the worker sent a decision to gatekeeper: %+v", p)
+	default:
+	}
 }
 
 func TestWorkerResumesTheStreamAfterItDrops(t *testing.T) {
