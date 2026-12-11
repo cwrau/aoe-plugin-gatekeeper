@@ -203,6 +203,7 @@ let nextId = 0;
 const waiting = new Map();
 const channel = new MessageChannel();
 const port = channel.port1;
+const ctx = { readOnly: true };
 
 port.onmessage = (event) => {
   const msg = event.data;
@@ -213,6 +214,7 @@ port.onmessage = (event) => {
         document.documentElement.style.setProperty(name, String(value));
       }
     } else if ((msg.event === "context" || msg.event === "link") && msg.data) {
+      if (msg.event === "context") ctx.readOnly = msg.data.readOnly !== false || msg.data.cityhall === true;
       setLink(msg.data.link);
     }
     return;
@@ -358,7 +360,25 @@ function isPageURL(url) {
   }
 }
 
-function gatekeeperLink(url, label) {
+const opened = new Map();
+
+function openOnGatekeeper(id) {
+  opened.set(id, "asking");
+  render(true);
+  call("action", { method: "approval.open", params: { id } }).then(
+    () => { opened.set(id, "sent"); render(true); },
+    (e) => { opened.set(id, e && e.code === "read_only" ? "read_only" : "failed"); render(true); },
+  );
+}
+
+const OPENED_TEXT = {
+  asking: "Asking AoE to open it…",
+  sent: "AoE shows a notification for it: click that to open gatekeeper's page.",
+  read_only: "The dashboard is read-only, so it cannot open the page. Copy the link instead.",
+  failed: "AoE did not take the request. Copy the link instead.",
+};
+
+function gatekeeperLink(url, label, id) {
   const box = el("div", "decide");
   box.appendChild(el("span", "label", label));
   const row = el("div", "row");
@@ -366,15 +386,22 @@ function gatekeeperLink(url, label) {
   a.href = url;
   a.target = "_blank";
   a.rel = "noopener noreferrer";
-  const cp = button("Copy link", "btn primary", () => copyText(url, cp));
+  const canOpen = !ctx.readOnly && APPROVAL_ID.test(id);
+  const cp = button("Copy link", canOpen ? "btn" : "btn primary", () => copyText(url, cp));
   a.addEventListener("click", (e) => {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    copyText(url, cp);
+    if (canOpen) openOnGatekeeper(id);
+    else copyText(url, cp);
   });
-  row.append(a, cp);
+  row.appendChild(a);
+  if (canOpen) row.appendChild(button("Open on gatekeeper", "btn primary", () => openOnGatekeeper(id), opened.get(id) === "asking"));
+  row.appendChild(cp);
   box.appendChild(row);
-  box.appendChild(el("p", "sub", "Paste it into a new browser tab. The session's Approvals pane has a link that opens it directly."));
+  const asked = opened.get(id);
+  box.appendChild(el("p", "sub", asked ? OPENED_TEXT[asked] : canOpen
+    ? "Opening goes through an AoE notification, since this page may not open tabs itself."
+    : "Paste it into a new browser tab. The session's Approvals pane has a link that opens it directly."));
   return box;
 }
 
@@ -680,7 +707,7 @@ function card(p) {
     actions.appendChild(el("span", "banner warn", "Part of this call is too long to show in full here. Gatekeeper's page shows all of it."));
   }
   if (typeof p.url === "string" && isPageURL(p.url)) {
-    actions.appendChild(gatekeeperLink(p.url, "Decide on gatekeeper"));
+    actions.appendChild(gatekeeperLink(p.url, "Decide on gatekeeper", p.id));
   } else {
     actions.appendChild(el("span", "banner warn", "Gatekeeper sent no link for this call. Decide it on gatekeeper's web page or from its notification."));
   }
@@ -718,7 +745,7 @@ function historyTable(rows) {
 
 function render(force) {
   if (!state) return;
-  const key = JSON.stringify([state, focusId,[...titles], [...rawView], [...unfolded]]);
+  const key = JSON.stringify([state, ctx, [...opened], focusId, [...titles], [...rawView], [...unfolded]]);
   if (!force && key === lastKey) return;
   lastKey = key;
 
@@ -732,7 +759,7 @@ function render(force) {
   if (focusId && !state.pending.some((p) => p.id === focusId) && !state.history.some((d) => d.id === focusId)) {
     const missing = el("div", "banner info", "The approval this link points to is not listed here: it is no longer waiting, belongs to another machine, or this page has not seen it yet.");
     const there = typeof state.gatekeeper === "string" && APPROVAL_ID.test(focusId) ? state.gatekeeper + "/p/" + focusId : "";
-    if (isPageURL(there)) missing.appendChild(gatekeeperLink(there, "Open it on gatekeeper"));
+    if (isPageURL(there)) missing.appendChild(gatekeeperLink(there, "Open it on gatekeeper", focusId));
     notice.appendChild(missing);
   }
 

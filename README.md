@@ -205,9 +205,14 @@ Only the approvals of this machine's own sessions are listed. Approvals of
 remote hosts' sessions (see [Remote mode](#remote-mode)) are left out.
 
 AoE runs the Approvals page in a frame that may not open new tabs, so the page
-cannot open gatekeeper's page itself: clicking the link copies it, to be pasted
-into a new tab (the browser's own "open in new tab" works where the browser
-allows it). The pane's button opens it directly.
+cannot open gatekeeper's page itself. Its **Open on gatekeeper** button (and a
+click on the link) asks the worker, which looks the approval up by id and asks
+AoE to open gatekeeper's page for it (`ui.open_url`, the `browser_open`
+capability): the web dashboard shows a notification that opens it in a new tab
+when clicked. The worker opens only the URL gatekeeper sent for that id (or
+`<origin>/p/<id>` for an id it no longer lists), never one from the page. In a
+read-only dashboard, or when AoE refuses, **Copy link** copies it for a new
+tab. The pane's button opens it directly.
 
 A link to the Approvals page for one approval (`?link=<approval id>`, as older
 gatekeeper notifications sent with a `notify_url_template` pointing here) opens
@@ -259,15 +264,17 @@ all of it. A decision removes the entry here, and the recent decisions name who
 made it (gatekeeper's page and its login, a notification link, the app).
 
 It needs a gatekeeper that serves `GET /pending/events` on its admin socket (the
-event stream) and the `notifications` and `session.read` capabilities. The
+event stream) and the `notifications`, `session.read` and `browser_open`
+capabilities, which an update of this plugin asks you to approve again. The
 worker follows the stream, resumes it after a drop, and shows "approvals
 offline" until it is back. Without a `url` in the entries (a gatekeeper without
 a web origin) each card and pane says to decide on gatekeeper's web page or
 from its notification, and links nowhere.
 
 Who may decide: whoever gatekeeper lets decide on its page. Being logged into
-the AoE dashboard grants nothing here: the worker registers no plugin actions
-and never calls gatekeeper's decide routes.
+the AoE dashboard grants nothing here: the worker's only plugin action is
+`approval.open`, which opens gatekeeper's page, and it never calls gatekeeper's
+decide routes.
 
 ## Security model and limits
 

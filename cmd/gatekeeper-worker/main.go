@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/approvals"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/gkclient"
@@ -70,14 +71,22 @@ func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) *
 	conn.Handle("mcp.servers.list", listServers)
 	proxy.New(store, func(ctx context.Context) (string, error) { return loadMCPURL(ctx, conn.Call) }).Register(conn)
 
-	return approvals.NewService(conn, func(ctx context.Context) (approvals.Gatekeeper, error) {
+	svc := approvals.NewService(conn, func(ctx context.Context) (approvals.Gatekeeper, error) {
 		sock, err := loadAdminSocket(ctx, conn.Call, getenv)
 		if err != nil {
 			return nil, err
 		}
 		return approvals.NewGatekeeper(gkclient.New(sock)), nil
 	}, logger)
+	conn.OnNotify(approvals.MethodOpen, func(params json.RawMessage) {
+		ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
+		defer cancel()
+		svc.Open(ctx, params)
+	})
+	return svc
 }
+
+const openTimeout = 5 * time.Second
 
 func main() {
 	// stdout carries JSON-RPC lines only; everything else goes to stderr.

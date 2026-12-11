@@ -23,7 +23,12 @@ description = "Routes a sandboxed session's MCP servers through gatekeeper-mcp s
 # notifications  - a toast when a tool call starts waiting for approval.
 # session.read   - session titles for the toast and the Approvals page (the
 #                  page's own session list and "open session" need it too).
-capabilities = ["runtime.worker", "mcp.rewrite", "mcp.serve", "notifications", "session.read"]
+# browser_open   - the Approvals page's "Open on gatekeeper" button: the page
+#                  cannot open a tab from its sandboxed frame, so the worker
+#                  asks AoE (ui.open_url) for a click-to-open toast with
+#                  gatekeeper's page for that approval, a URL from gatekeeper's
+#                  own event stream, never one the page sent.
+capabilities = ["runtime.worker", "mcp.rewrite", "mcp.serve", "notifications", "session.read", "browser_open"]
 
 [runtime]
 kind = "command"

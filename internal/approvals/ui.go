@@ -28,6 +28,8 @@ const (
 	SlotPage   = "page"
 )
 
+const MethodOpen = "approval.open"
+
 const (
 	// payloadBudget keeps every pushed payload under the host's 64 KiB cap with
 	// room for the envelope.

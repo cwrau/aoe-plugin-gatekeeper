@@ -261,3 +261,17 @@ func TestWorkerResumesTheStreamAfterItDrops(t *testing.T) {
 		t.Fatal("the worker never reconnected")
 	}
 }
+
+func TestWorkerOpensGatekeepersPageOnRequest(t *testing.T) {
+	gk, sock := startFakeApprovals(t)
+	sockJSON, _ := json.Marshal(sock)
+	h := startHostSim(t, map[string]string{"admin_socket": string(sockJSON)})
+	gk.feed("snapshot", "500", e2eSnapshot)
+	h.await(t, "the page state with the approval", pageWithApprovals)
+
+	h.notify(t, "approval.open", `{"id":"a1","url":"https://evil.example/p/a1"}`)
+	open := h.await(t, "the click-to-open request", func(c hostCall) bool { return c.Method == "ui.open_url" })
+	if open.Params["url"] != "https://gate.example.com/p/a1" {
+		t.Fatalf("%+v", open.Params)
+	}
+}
