@@ -21,6 +21,7 @@ const (
 
 	SlotHeader = "header-start"
 	HeaderID   = "pending"
+	ActionsID  = "actions"
 	SlotBadge  = "row-badge"
 	BadgeID    = "approval"
 	SlotPane   = "pane"
@@ -75,6 +76,19 @@ func HeaderBadge(n int, offline bool) (payload map[string]any, ok bool) {
 		}, true
 	}
 	return nil, false
+}
+
+// ActionsBadge is the header chip for open human actions. It is absent while
+// the stream is down, when the approvals chip already says gatekeeper is
+// offline.
+func ActionsBadge(n int, offline bool) (payload map[string]any, ok bool) {
+	if offline || n <= 0 {
+		return nil, false
+	}
+	return map[string]any{
+		"text": fmt.Sprintf("%d %s needed", n, plural(n, "action", "actions")), "icon": "hand", "tone": "warn", "href": PagePath,
+		"tooltip": fmt.Sprintf("Gatekeeper needs you for %d %s, such as a login or the card", n, plural(n, "thing", "things")),
+	}, true
 }
 
 // SessionBadge is the chip on a session's row.
@@ -275,12 +289,22 @@ type PageDecision struct {
 	At      string `json:"at"`
 }
 
+type PageAction struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Summary   string `json:"summary"`
+	CreatedAt string `json:"createdAt"`
+	ExpiresAt string `json:"expiresAt"`
+	URL       string `json:"url"`
+}
+
 // PageStateView is the JSON the page reads through plugins.uiState.
 type PageStateView struct {
 	Version    int            `json:"version"`
 	Connected  bool           `json:"connected"`
 	Now        string         `json:"now"`
 	Gatekeeper string         `json:"gatekeeper"`
+	Actions    []PageAction   `json:"actions"`
 	Pending    []PageItem     `json:"pending"`
 	More       int            `json:"more"`
 	History    []PageDecision `json:"history"`
@@ -312,8 +336,11 @@ func pageItem(it Item, argBytes int) PageItem {
 // the oldest approvals keep their arguments whole for as long as the budget
 // lasts, later ones are cut (and flagged), and what still does not fit is
 // counted in More.
-func PageState(items []Item, history []Decision, origin string, connected bool, now time.Time) PageStateView {
-	st := PageStateView{Version: 1, Connected: connected, Now: rfc(now), Gatekeeper: origin, Pending: []PageItem{}, History: make([]PageDecision, 0, len(history))}
+func PageState(items []Item, history []Decision, actions []Action, origin string, connected bool, now time.Time) PageStateView {
+	st := PageStateView{Version: 1, Connected: connected, Now: rfc(now), Gatekeeper: origin, Actions: make([]PageAction, 0, len(actions)), Pending: []PageItem{}, History: make([]PageDecision, 0, len(history))}
+	for _, a := range actions {
+		st.Actions = append(st.Actions, PageAction{ID: a.ID, Kind: a.Kind, Summary: a.Summary, CreatedAt: rfc(a.CreatedAt), ExpiresAt: rfc(a.ExpiresAt), URL: a.URL})
+	}
 	for _, d := range history {
 		st.History = append(st.History, PageDecision{ID: d.ID, Session: d.Session, Tool: d.Tool, Outcome: d.Outcome, Channel: d.Channel, Reason: d.Reason, At: rfc(d.At)})
 	}

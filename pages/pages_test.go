@@ -227,11 +227,18 @@ func TestPageCannotDecide(t *testing.T) {
 			t.Errorf("page contains %q", bad)
 		}
 	}
-	actions := regexp.MustCompile(`call\("action", \{ method: "([^"]*)", params: \{ id \} \}\)`)
-	if n, m := strings.Count(p, `call("action"`), actions.FindAllStringSubmatch(p, -1); n != 1 || len(m) != 1 || m[0][1] != approvals.MethodOpen {
-		t.Errorf("the page may fire only %s with nothing but an id, found %d action calls: %v", approvals.MethodOpen, n, m)
+	if n := strings.Count(p, `call("action"`); n != 1 || !strings.Contains(p, `call("action", { method: OPEN_METHOD[t.kind], params: { id } })`) {
+		t.Errorf("the page may fire only an open method with nothing but an id, found %d action calls", n)
 	}
-	for _, want := range []string{"p.url", "p.truncated", "state.gatekeeper"} {
+	methods := regexp.MustCompile(`const OPEN_METHOD = \{ approval: "([^"]*)", action: "([^"]*)" \};`).FindAllStringSubmatch(p, -1)
+	if strings.Count(p, "OPEN_METHOD =") != 1 || len(methods) != 1 || methods[0][1] != approvals.MethodOpen || methods[0][2] != approvals.MethodOpenAction {
+		t.Errorf("the open methods must be exactly %s and %s, found %v", approvals.MethodOpen, approvals.MethodOpenAction, methods)
+	}
+	if !strings.Contains(p, `return Object.hasOwn(TARGET_ID, t.kind) && typeof t.id === "string" && TARGET_ID[t.kind].test(t.id);`) ||
+		!strings.Contains(p, `if (!validTarget(t) || openBusy(t)) return;`) {
+		t.Error("an open request must only ever carry a known kind and a well-formed id")
+	}
+	for _, want := range []string{"p.url", "p.truncated", "state.gatekeeper", "a.url", "state.actions"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("page does not read %s", want)
 		}

@@ -275,3 +275,35 @@ func TestWorkerOpensGatekeepersPageOnRequest(t *testing.T) {
 		t.Fatalf("%+v", open.Params)
 	}
 }
+
+func TestWorkerShowsHumanActionsAndOpensTheirPage(t *testing.T) {
+	gk, sock := startFakeApprovals(t)
+	sockJSON, _ := json.Marshal(sock)
+	h := startHostSim(t, map[string]string{"admin_socket": string(sockJSON)})
+	gk.feed("snapshot", "500", `{"reset":false,"pending":[],"actions":[{"id":"0123456789ab","kind":"oauth_login","summary":"kubectl-oidc_login needs a browser login","created_at":"2026-10-28T11:59:00Z","expires_at":"2099-10-28T12:09:00Z","url":"https://gate.example.com/act/0123456789ab"}]}`)
+
+	chip := h.await(t, "the actions chip", func(c hostCall) bool {
+		return slotPush("header-start")(c) && c.Params["id"] == "actions"
+	})
+	if chip.Params["payload"].(map[string]any)["text"] != "1 action needed" {
+		t.Fatalf("%+v", chip)
+	}
+	h.await(t, "the page state with the action", func(c hostCall) bool {
+		if !slotPush("page")(c) {
+			return false
+		}
+		l, _ := c.Params["payload"].(map[string]any)["actions"].([]any)
+		return len(l) == 1
+	})
+
+	h.notify(t, "action.open", `{"id":"0123456789ab","url":"https://evil.example/act/0123456789ab"}`)
+	open := h.await(t, "the click-to-open request", func(c hostCall) bool { return c.Method == "ui.open_url" })
+	if open.Params["url"] != "https://gate.example.com/act/0123456789ab" {
+		t.Fatalf("%+v", open.Params)
+	}
+
+	gk.feed("action_done", "501", `{"id":"0123456789ab","kind":"oauth_login","outcome":"done","at":"2026-10-28T12:00:05Z"}`)
+	h.await(t, "the actions chip to go", func(c hostCall) bool {
+		return c.Method == "ui.state.remove" && c.Params["slot"] == "header-start" && c.Params["id"] == "actions"
+	})
+}

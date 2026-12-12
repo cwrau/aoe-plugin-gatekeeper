@@ -250,7 +250,7 @@ func TestPageStateCarriesPendingAndHistory(t *testing.T) {
 	hist := []Decision{{ID: "z9", Tool: "git_push", Session: "sess-a", Outcome: "approved", Channel: "web:yubikey", At: t0}}
 	it := item("a1")
 	it.URL = "https://gate.example.com/p/a1"
-	st := PageState([]Item{it}, hist, "https://gate.example.com", true, t0)
+	st := PageState([]Item{it}, hist, nil, "https://gate.example.com", true, t0)
 	var got struct {
 		Version    int  `json:"version"`
 		Connected  bool `json:"connected"`
@@ -289,7 +289,7 @@ func TestPageStateIsAlwaysUnderTheHostCapAndKeepsTheOldestFirst(t *testing.T) {
 		it.Arguments = strings.Repeat("z", maxFactBytes)
 		items = append(items, it)
 	}
-	st := PageState(items, nil, "", true, t0)
+	st := PageState(items, nil, nil, "", true, t0)
 	raw := asJSON(t, st)
 	if len(raw) > payloadBudget {
 		t.Fatalf("page state %d bytes, over the %d budget", len(raw), payloadBudget)
@@ -320,7 +320,7 @@ func TestPageStateIsAlwaysUnderTheHostCapAndKeepsTheOldestFirst(t *testing.T) {
 }
 
 func TestPageStateKeepsShortArgumentsWhole(t *testing.T) {
-	st := PageState([]Item{item("a1")}, nil, "", true, t0)
+	st := PageState([]Item{item("a1")}, nil, nil, "", true, t0)
 	raw := asJSON(t, st)
 	if !strings.Contains(raw, `\"force\": true`) || strings.Contains(raw, `"truncated":true`) {
 		t.Fatalf("%s", raw)
@@ -328,7 +328,7 @@ func TestPageStateKeepsShortArgumentsWhole(t *testing.T) {
 }
 
 func TestPageStateReportsAnOfflineStream(t *testing.T) {
-	if raw := asJSON(t, PageState(nil, nil, "", false, t0)); !strings.Contains(raw, `"connected":false`) {
+	if raw := asJSON(t, PageState(nil, nil, nil, "", false, t0)); !strings.Contains(raw, `"connected":false`) {
 		t.Fatalf("%s", raw)
 	}
 }
@@ -336,18 +336,18 @@ func TestPageStateReportsAnOfflineStream(t *testing.T) {
 func TestPageItemIsFlaggedWhenTheStoreCutIt(t *testing.T) {
 	it := item("a1")
 	it.Incomplete = true
-	st := PageState([]Item{it}, nil, "", true, t0)
+	st := PageState([]Item{it}, nil, nil, "", true, t0)
 	if len(st.Pending) != 1 || !st.Pending[0].Truncated {
 		t.Fatalf("an item the store already cut must read as truncated on the page: %+v", st.Pending)
 	}
-	whole := PageState([]Item{item("a1")}, nil, "", true, t0)
+	whole := PageState([]Item{item("a1")}, nil, nil, "", true, t0)
 	if whole.Pending[0].Truncated {
 		t.Fatal("a whole item flagged as truncated")
 	}
 }
 
 func TestPageStateNamesTheFlagTruncated(t *testing.T) {
-	raw := asJSON(t, PageState([]Item{item("a1")}, nil, "", true, t0))
+	raw := asJSON(t, PageState([]Item{item("a1")}, nil, nil, "", true, t0))
 	if !strings.Contains(raw, `"truncated":false`) || strings.Contains(raw, "rgumentsTruncated") {
 		t.Fatalf("%s", raw)
 	}
@@ -460,7 +460,7 @@ func TestToastAndPageCarryTheSummary(t *testing.T) {
 	if got := Toast(item("a1"), "Refactor billing")["body"]; got != "Refactor billing: ha · ha_restart" {
 		t.Fatalf("toast body %q", got)
 	}
-	st := PageState([]Item{item("a1")}, nil, "", true, t0)
+	st := PageState([]Item{item("a1")}, nil, nil, "", true, t0)
 	if st.Pending[0].Summary != "ha · ha_restart" {
 		t.Fatalf("page summary %q", st.Pending[0].Summary)
 	}

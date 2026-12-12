@@ -83,6 +83,11 @@ func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) *
 		defer cancel()
 		svc.Open(ctx, params)
 	})
+	conn.OnNotify(approvals.MethodOpenAction, func(params json.RawMessage) {
+		ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
+		defer cancel()
+		svc.OpenAction(ctx, params)
+	})
 	return svc
 }
 

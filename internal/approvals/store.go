@@ -76,10 +76,11 @@ type Store struct {
 	last    string
 	foreign map[string]bool
 	origin  string
+	actions map[string]Action
 }
 
 func NewStore() *Store {
-	return &Store{now: time.Now, items: map[string]Item{}, foreign: map[string]bool{}}
+	return &Store{now: time.Now, items: map[string]Item{}, foreign: map[string]bool{}, actions: map[string]Action{}}
 }
 
 type wireEntry struct {
@@ -98,8 +99,9 @@ type wireEntry struct {
 func (e wireEntry) remote() bool { return e.Facts["session_host"] != "" }
 
 type wireSnapshot struct {
-	Reset   bool        `json:"reset"`
-	Pending []wireEntry `json:"pending"`
+	Reset   bool         `json:"reset"`
+	Pending []wireEntry  `json:"pending"`
+	Actions []wireAction `json:"actions"`
 }
 
 type wireDecided struct {
@@ -135,7 +137,7 @@ func truncate(s string, max int) string {
 	return s[:cut] + truncationMarker
 }
 
-func pageURL(raw, id string) (link, origin string) {
+func gatekeeperURL(raw, suffix string) (link, origin string) {
 	if raw == "" || len(raw) > maxURLBytes {
 		return "", ""
 	}
@@ -144,7 +146,7 @@ func pageURL(raw, id string) (link, origin string) {
 		u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.String() != raw {
 		return "", ""
 	}
-	origin, ok := strings.CutSuffix(raw, "/p/"+id)
+	origin, ok := strings.CutSuffix(raw, suffix)
 	if !ok || !plainPath.MatchString(u.EscapedPath()) {
 		return "", ""
 	}
@@ -164,7 +166,7 @@ func toItem(e wireEntry) (Item, error) {
 		ID: e.ID, SessionID: e.SessionID, Label: e.SessionLabel, Session: aoeSession(e.SessionLabel),
 		Tool: e.Tool, Rule: e.Rule, Tier: e.Tier, RequestedAt: e.RequestedAt, ExpiresAt: e.ExpiresAt,
 	}
-	it.URL, _ = pageURL(e.URL, e.ID)
+	it.URL, _ = gatekeeperURL(e.URL, "/p/"+e.ID)
 	mcp := strings.HasPrefix(e.Tool, "mcp:")
 	keys := make([]string, 0, len(e.Facts))
 	for k := range e.Facts {
@@ -224,6 +226,10 @@ func (s *Store) Apply(kind, id string, data []byte) error {
 			}
 			next[it.ID] = it
 		}
+		actions, err := toActions(snap.Actions)
+		if err != nil {
+			return fmt.Errorf("snapshot: %w", err)
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		for oldID, old := range s.items {
@@ -231,7 +237,7 @@ func (s *Store) Apply(kind, id string, data []byte) error {
 				s.record(decisionOf(old, "gone", "", "", s.now()))
 			}
 		}
-		s.items, s.foreign = next, foreign
+		s.items, s.foreign, s.actions = next, foreign, actions
 		for _, it := range s.itemsLocked() {
 			s.learnOrigin(it)
 		}
@@ -270,6 +276,22 @@ func (s *Store) Apply(kind, id string, data []byte) error {
 		it.ID = d.ID
 		s.record(decisionOf(it, d.Outcome, d.Channel, d.Reason, d.At))
 		delete(s.items, d.ID)
+	case "action":
+		a, err := parseAction(data)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.actions[a.ID] = a
+	case "action_done":
+		id, err := parseActionDone(data)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.actions, id)
 	default:
 		s.mu.Lock()
 		defer s.mu.Unlock()
