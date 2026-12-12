@@ -45,6 +45,19 @@ addEventListener("message", (e) => {
       if (window.readOnly) return port.postMessage({ aoeBridge: 1, id, error: { code: "read_only", message: "read-only" } });
       if (window.failActions) return port.postMessage({ aoeBridge: 1, id, error: { code: "failed", message: "no" } });
       result = { baselineRevision: 1 };
+    } else if (method === "openUrl" && window.openUrl) {
+      let href = null;
+      try {
+        const u = new URL(params && params.url);
+        if ((u.protocol === "https:" || u.protocol === "http:") && u.origin !== location.origin) href = u.href;
+      } catch (err) {}
+      if (!href) return port.postMessage({ aoeBridge: 1, id, error: { code: "invalid_params", message: "Invalid params for openUrl." } });
+      if (window.openUrl === "fail") return port.postMessage({ aoeBridge: 1, id, error: { code: "failed", message: "no" } });
+      const tab = window.openUrl === "blocked" ? null : window.open(href, "_blank");
+      if (tab) tab.opener = null;
+      result = { opened: !!tab };
+    } else if (!["plugins.uiState", "sessions.list", "action", "openSession"].includes(method)) {
+      return port.postMessage({ aoeBridge: 1, id, error: { code: "unknown_method", message: "Unknown method " + method + "." } });
     }
     port.postMessage({ aoeBridge: 1, id, result });
   };
@@ -53,7 +66,8 @@ addEventListener("message", (e) => {
 });
 </script>`;
 
-async function open(page, { state, link = null, readOnly = false }) {
+async function open(page, { state, link = null, readOnly = false, openUrl = null }) {
+  await page.context().route(ORIGIN + "/**", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>gatekeeper</title>" }));
   await page.route("http://aoe.test/**", (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/frame") {
@@ -61,13 +75,14 @@ async function open(page, { state, link = null, readOnly = false }) {
     }
     return route.fulfill({ contentType: "text/html", body: hostHTML });
   });
-  await page.addInitScript(([s, l, ro]) => {
+  await page.addInitScript(([s, l, ro, ou]) => {
     if (location.pathname === "/") {
       window.state = s;
       window.link = l;
       window.readOnly = ro;
+      window.openUrl = ou;
     }
-  }, [state, link, readOnly]);
+  }, [state, link, readOnly, openUrl]);
   await page.goto("http://aoe.test/");
   const frame = page.frameLocator("#f");
   await expect(frame.locator("#status")).toHaveText("connected");
@@ -82,22 +97,101 @@ async function actionCalls(page) {
   return page.evaluate(() => window.calls.filter((c) => c.method === "action").map((c) => c.params));
 }
 
-test("Open on gatekeeper asks the worker to open the page, by id only", async ({ page, context }) => {
+async function openUrlCalls(page) {
+  return page.evaluate(() => window.calls.filter((c) => c.method === "openUrl" && c.params.url !== "").map((c) => c.params));
+}
+
+const NOTIFY_TEXT = "A notification will appear in a moment; click it to open gatekeeper's page.";
+
+test("Open on gatekeeper opens gatekeeper's page in one click through openUrl", async ({ page, context }) => {
+  const frame = await open(page, { state: pageState({ pending: [approval("a1")] }), openUrl: "open" });
+  const card = frame.locator('.card[data-id="a1"]');
+  await expect(card.getByText("Opens gatekeeper's page in a new tab.")).toBeVisible();
+
+  const popup = context.waitForEvent("page");
+  await card.getByRole("button", { name: "Open on gatekeeper" }).click();
+  const tab = await popup;
+  expect(tab.url()).toBe(ORIGIN + "/p/a1");
+  await expect(card.getByText("Opened gatekeeper's page in a new tab.")).toBeVisible();
+  expect(await openUrlCalls(page)).toEqual([{ url: ORIGIN + "/p/a1" }]);
+  expect(await actionCalls(page)).toEqual([]);
+  for (const gone of ["Approve…", "Approve", "Deny", "Confirm approve"]) {
+    await expect(card.getByRole("button", { name: gone, exact: true })).toHaveCount(0);
+  }
+
+  await expect(card.getByRole("button", { name: "Open on gatekeeper" })).toBeEnabled();
+  const second = context.waitForEvent("page");
+  await card.locator("a.url").click();
+  expect((await second).url()).toBe(ORIGIN + "/p/a1");
+  expect(await openUrlCalls(page)).toHaveLength(2);
+  expect(await actionCalls(page)).toEqual([]);
+});
+
+test("a dashboard without openUrl falls back to the worker's notification, by id only, and holds the button", async ({ page, context }) => {
+  await page.clock.install();
   const frame = await open(page, { state: pageState({ pending: [approval("a1")] }) });
   const card = frame.locator('.card[data-id="a1"]');
   let popups = 0;
   context.on("page", () => popups++);
-  await card.getByRole("button", { name: "Open on gatekeeper" }).click();
-  await expect(card.getByText("AoE shows a notification for it: click that to open gatekeeper's page.")).toBeVisible();
+  const btn = card.getByRole("button", { name: "Open on gatekeeper" });
+  await expect(card.getByText("Opening goes through an AoE notification, since this page may not open tabs itself.")).toBeVisible();
+  await btn.click();
+  await expect(card.getByText(NOTIFY_TEXT)).toBeVisible();
   expect(await actionCalls(page)).toEqual([{ method: "approval.open", params: { id: "a1" } }]);
+  expect(await openUrlCalls(page)).toEqual([]);
+  await expect(btn).toBeDisabled();
 
   await card.locator("a.url").click();
+  await page.clock.runFor(14000);
+  await expect(btn).toBeDisabled();
+  expect(await actionCalls(page)).toHaveLength(1);
+
+  await page.clock.runFor(1500);
+  await expect(btn).toBeEnabled();
+  await btn.click();
   await expect.poll(() => actionCalls(page)).toHaveLength(2);
-  expect((await actionCalls(page))[1]).toEqual({ method: "approval.open", params: { id: "a1" } });
   expect(popups).toBe(0);
-  for (const gone of ["Approve…", "Approve", "Deny", "Confirm approve"]) {
-    await expect(card.getByRole("button", { name: gone, exact: true })).toHaveCount(0);
-  }
+});
+
+test("a tab the browser blocks leaves the dashboard's own notification and no second one", async ({ page, context }) => {
+  const frame = await open(page, { state: pageState({ pending: [approval("a1")] }), openUrl: "blocked" });
+  const card = frame.locator('.card[data-id="a1"]');
+  let popups = 0;
+  context.on("page", () => popups++);
+  await card.getByRole("button", { name: "Open on gatekeeper" }).click();
+  await expect(card.getByText(NOTIFY_TEXT)).toBeVisible();
+  await expect(card.getByRole("button", { name: "Open on gatekeeper" })).toBeDisabled();
+  expect(await openUrlCalls(page)).toEqual([{ url: ORIGIN + "/p/a1" }]);
+  expect(await actionCalls(page)).toEqual([]);
+  expect(popups).toBe(0);
+});
+
+test("an openUrl that fails falls back to the worker's notification", async ({ page }) => {
+  const frame = await open(page, { state: pageState({ pending: [approval("a1")] }), openUrl: "fail" });
+  const card = frame.locator('.card[data-id="a1"]');
+  await expect(card.getByText("Opens gatekeeper's page in a new tab.")).toBeVisible();
+  await card.getByRole("button", { name: "Open on gatekeeper" }).click();
+  await expect(card.getByText(NOTIFY_TEXT)).toBeVisible();
+  expect(await openUrlCalls(page)).toEqual([{ url: ORIGIN + "/p/a1" }]);
+  expect(await actionCalls(page)).toEqual([{ method: "approval.open", params: { id: "a1" } }]);
+});
+
+test("openUrl is never asked for a url that is not gatekeeper's page for that approval", async ({ page }) => {
+  const frame = await open(page, { state: pageState({ pending: [approval("a1", { url: ORIGIN + "/p/b2" })] }), openUrl: "open" });
+  const card = frame.locator('.card[data-id="a1"]');
+  await card.getByRole("button", { name: "Open on gatekeeper" }).click();
+  await expect(card.getByText(NOTIFY_TEXT)).toBeVisible();
+  expect(await openUrlCalls(page)).toEqual([]);
+  expect(await actionCalls(page)).toEqual([{ method: "approval.open", params: { id: "a1" } }]);
+});
+
+test("a read-only dashboard with openUrl still opens gatekeeper's page in one click", async ({ page, context }) => {
+  const frame = await open(page, { state: pageState({ pending: [approval("a1")] }), readOnly: true, openUrl: "open" });
+  const card = frame.locator('.card[data-id="a1"]');
+  const popup = context.waitForEvent("page");
+  await card.getByRole("button", { name: "Open on gatekeeper" }).click();
+  expect((await popup).url()).toBe(ORIGIN + "/p/a1");
+  expect(await actionCalls(page)).toEqual([]);
 });
 
 test("a refused open request says so and leaves the copy", async ({ page }) => {
@@ -113,6 +207,14 @@ test("an unlisted approval from a link can be opened on gatekeeper too", async (
   const frame = await open(page, { state: pageState({ pending: [approval("a1")] }), link: "c0ffee" });
   await frame.locator("#notice").getByRole("button", { name: "Open on gatekeeper" }).click();
   await expect.poll(() => actionCalls(page)).toEqual([{ method: "approval.open", params: { id: "c0ffee" } }]);
+});
+
+test("an unlisted approval from a link opens through openUrl at gatekeeper's page for its id", async ({ page, context }) => {
+  const frame = await open(page, { state: pageState({ pending: [approval("a1")] }), link: "c0ffee", openUrl: "open" });
+  const popup = context.waitForEvent("page");
+  await frame.locator("#notice").getByRole("button", { name: "Open on gatekeeper" }).click();
+  expect((await popup).url()).toBe(ORIGIN + "/p/c0ffee");
+  expect(await actionCalls(page)).toEqual([]);
 });
 
 test("a waiting call in a read-only dashboard links to gatekeeper's page and offers no decision here", async ({ page, context }) => {
@@ -143,7 +245,8 @@ test("a waiting call in a read-only dashboard links to gatekeeper's page and off
 
   const methods = await bridgeMethods(page);
   expect(methods).not.toContain("action");
-  expect(new Set(methods)).toEqual(new Set(["plugins.uiState", "sessions.list"]));
+  expect(new Set(methods)).toEqual(new Set(["plugins.uiState", "sessions.list", "openUrl"]));
+  expect(await openUrlCalls(page)).toEqual([]);
 });
 
 test("a call without a gatekeeper link says where to decide it", async ({ page }) => {

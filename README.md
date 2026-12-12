@@ -206,13 +206,19 @@ remote hosts' sessions (see [Remote mode](#remote-mode)) are left out.
 
 AoE runs the Approvals page in a frame that may not open new tabs, so the page
 cannot open gatekeeper's page itself. Its **Open on gatekeeper** button (and a
-click on the link) asks the worker, which looks the approval up by id and asks
-AoE to open gatekeeper's page for it (`ui.open_url`, the `browser_open`
-capability): the web dashboard shows a notification that opens it in a new tab
-when clicked. The worker opens only the URL gatekeeper sent for that id (or
-`<origin>/p/<id>` for an id it no longer lists), never one from the page. In a
-read-only dashboard, or when AoE refuses, **Copy link** copies it for a new
-tab. The pane's button opens it directly.
+click on the link) asks the dashboard to open it in a new tab (the page bridge's
+`openUrl`, AoE plugin API 39, the `browser_open` capability), in the same click.
+The page only ever passes gatekeeper's page for that approval, the URL the
+worker pushed for it (or `<origin>/p/<id>` for an id it no longer lists), never
+the secret `/a/` link. When the browser blocks the tab, the dashboard shows a
+notification that opens it when clicked. On an AoE without `openUrl`, or when
+it fails, the page asks the worker instead, which looks the approval up by id
+and asks AoE for that notification (`ui.open_url`); the worker opens only the
+URL gatekeeper sent for that id, never one from the page, and ignores a repeat
+for the same approval within 5 seconds. While a notification is on its way the
+button stays disabled for 15 seconds. In a read-only dashboard without
+`openUrl`, or when AoE refuses, **Copy link** copies it for a new tab. The
+pane's button opens it directly.
 
 A link to the Approvals page for one approval (`?link=<approval id>`, as older
 gatekeeper notifications sent with a `notify_url_template` pointing here) opens
