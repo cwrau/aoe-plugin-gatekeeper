@@ -19,14 +19,15 @@ const (
 	PageID   = "approvals"
 	PagePath = "/plugins/" + PluginID + "/" + PageID
 
-	SlotHeader = "header-start"
-	HeaderID   = "pending"
-	ActionsID  = "actions"
-	SlotBadge  = "row-badge"
-	BadgeID    = "approval"
-	SlotPane   = "pane"
-	PaneID     = "approvals"
-	SlotPage   = "page"
+	SlotHeader    = "header-start"
+	SlotStatusBar = "status-bar"
+	HeaderID      = "pending"
+	ActionsID     = "actions"
+	SlotBadge     = "row-badge"
+	BadgeID       = "approval"
+	SlotPane      = "pane"
+	PaneID        = "approvals"
+	SlotPage      = "page"
 )
 
 const MethodOpen = "approval.open"
@@ -89,6 +90,19 @@ func ActionsBadge(n int, offline bool) (payload map[string]any, ok bool) {
 		"text": fmt.Sprintf("%d %s needed", n, plural(n, "action", "actions")), "icon": "hand", "tone": "warn", "href": PagePath,
 		"tooltip": fmt.Sprintf("Gatekeeper needs you for %d %s, such as a login or the card", n, plural(n, "thing", "things")),
 	}, true
+}
+
+// StatusPendingBadge is the status-bar chip for waiting approvals.
+func StatusPendingBadge(n int, offline bool) (payload map[string]any, ok bool) {
+	if offline || n <= 0 {
+		return nil, false
+	}
+	return HeaderBadge(n, false)
+}
+
+// StatusActionsBadge is the status-bar chip for open human actions.
+func StatusActionsBadge(n int, offline bool) (payload map[string]any, ok bool) {
+	return ActionsBadge(n, offline)
 }
 
 // SessionBadge is the chip on a session's row.

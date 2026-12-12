@@ -192,6 +192,9 @@ approve or deny.
 
 - a header chip with the number waiting (red "approvals offline" if the link to
   gatekeeper is down),
+- the same count as a status-bar chip, only while something waits and
+  gatekeeper is reachable: AoE hides header chips on phones and next to the
+  compact sidebar, the status bar shows at every width,
 - a toast per new approval naming the session and the tool; with an AoE that has
   page deep links, clicking it opens the Approvals page on that approval
   (`/plugins/io.cwrau.gatekeeper/approvals?link=<approval id>`),
@@ -289,8 +292,9 @@ browser login, a device code, plugging in the card, entering its PIN or signing
 on the phone. gatekeeper notifies the user itself and closes each action when
 it is done, canceled, replaced or expired; the plugin only shows them, read-only:
 
-- a second header chip, "N actions needed", next to the approvals count (left
-  out while gatekeeper is offline),
+- a second header chip, "N actions needed", next to the approvals count, and
+  the same status-bar chip (both left out while nothing is open or gatekeeper
+  is offline),
 - the same chip and a list on the **Approvals** page, each action with
   gatekeeper's fixed summary, the time left and, when gatekeeper has a web
   origin, an **Open on gatekeeper** link to `<web.origin>/act/<id>`.
