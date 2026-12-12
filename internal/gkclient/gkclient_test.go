@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -17,9 +18,19 @@ import (
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rewrite"
 )
 
+func socketPath(t *testing.T, name string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "gk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, name)
+}
+
 func fake(t *testing.T, h http.Handler) *Client {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "a.sock")
+	sock := socketPath(t, "a.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
