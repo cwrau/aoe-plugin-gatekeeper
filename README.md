@@ -353,13 +353,13 @@ decide routes.
 ```sh
 go run -C magefiles mage.go -w .. check   # stale generated files, fmt, vet, lint, race tests, build
 GATEKEEPER_SRC=/path/to/gatekeeper-mcp go run -C magefiles mage.go -w .. e2eReal
-nix-shell -p playwright-test --run 'go run -C magefiles mage.go -w .. e2eUI'
+nix-shell --run 'go run -C magefiles mage.go -w .. e2eUI'
 ```
 
 `e2eUI` runs the Playwright tests in `e2e/ui` against `pages/approvals.html`,
 framed by a stub dashboard host with AoE's sandbox flags. It needs the
-`playwright` CLI with its browsers on `PATH` (nixpkgs `playwright-test`) and no
-npm install.
+`playwright` CLI with its browsers on `PATH` and no npm install; `shell.nix`
+provides it from the pinned nixpkgs revision CI uses.
 
 `e2eReal` builds the worker and a gatekeeper binary (from `GATEKEEPER_SRC`,
 default `../gatekeeper-mcp`) into a temp dir and runs `e2e/` (build tag

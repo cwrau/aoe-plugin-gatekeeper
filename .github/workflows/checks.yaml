@@ -66,6 +66,4 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: magefiles/go.sum
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-        with:
-          nix_path: nixpkgs=channel:nixos-unstable
-      - run: nix-shell -p playwright-test --run 'go run -C magefiles mage.go -w .. e2eUI'
+      - run: nix-shell --run 'go run -C magefiles mage.go -w .. e2eUI'
