@@ -47,6 +47,8 @@ func TestManifestDeclaresEveryApprovalSlot(t *testing.T) {
 	want := []struct{ slot, id string }{
 		{approvals.SlotHeader, approvals.HeaderID},
 		{approvals.SlotHeader, approvals.ActionsID},
+		{approvals.SlotStatusBar, approvals.HeaderID},
+		{approvals.SlotStatusBar, approvals.ActionsID},
 		{approvals.SlotBadge, approvals.BadgeID},
 		{approvals.SlotPane, approvals.PaneID},
 		{approvals.SlotPage, approvals.PageID},

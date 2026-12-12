@@ -307,3 +307,20 @@ func TestWorkerShowsHumanActionsAndOpensTheirPage(t *testing.T) {
 		return c.Method == "ui.state.remove" && c.Params["slot"] == "header-start" && c.Params["id"] == "actions"
 	})
 }
+
+func TestWorkerPushesStatusBarChipsOnlyWhileSomethingWaits(t *testing.T) {
+	gk, sock := startFakeApprovals(t)
+	sockJSON, _ := json.Marshal(sock)
+	h := startHostSim(t, map[string]string{"admin_socket": string(sockJSON)})
+	gk.feed("snapshot", "500", e2eSnapshot)
+	chip := h.await(t, "the status-bar pending chip", func(c hostCall) bool {
+		return slotPush("status-bar")(c) && c.Params["id"] == "pending"
+	})
+	if chip.Params["payload"].(map[string]any)["text"] != "1 pending" {
+		t.Fatalf("%+v", chip)
+	}
+	gk.feed("decided", "501", `{"id":"a1","session_id":"gk1","outcome":"approved","channel":"web:yubikey","at":"2026-10-28T12:00:05Z"}`)
+	h.await(t, "the status-bar pending chip to go", func(c hostCall) bool {
+		return c.Method == "ui.state.remove" && c.Params["slot"] == "status-bar" && c.Params["id"] == "pending"
+	})
+}

@@ -264,17 +264,8 @@ func (s *Service) publish(ctx context.Context) {
 	items := s.Store.Items()
 	by := s.Store.BySession()
 
-	if p, ok := HeaderBadge(len(items), s.everConnected && !s.connected); ok {
-		s.set(ctx, SlotHeader, HeaderID, "", p, "")
-	} else {
-		s.remove(ctx, SlotHeader, HeaderID, "")
-	}
 	actions := s.Store.Actions()
-	if p, ok := ActionsBadge(len(actions), s.everConnected && !s.connected); ok {
-		s.set(ctx, SlotHeader, ActionsID, "", p, "")
-	} else {
-		s.remove(ctx, SlotHeader, ActionsID, "")
-	}
+	s.publishCounts(ctx, len(items), len(actions), s.everConnected && !s.connected)
 	for sess, its := range by {
 		s.set(ctx, SlotBadge, BadgeID, sess, SessionBadge(its), "")
 		s.set(ctx, SlotPane, PaneID, sess, SessionPane(its, now), "")
@@ -294,6 +285,26 @@ func (s *Service) publish(ctx context.Context) {
 	same := page
 	same.Now = "" // the clock alone is no reason to push again
 	s.set(ctx, SlotPage, PageID, "", page, mustJSON(same))
+}
+
+// publishCounts pushes the global count chips. Caller holds mu.
+func (s *Service) publishCounts(ctx context.Context, pending, actions int, offline bool) {
+	for _, c := range []struct {
+		slot, id string
+		badge    func(int, bool) (map[string]any, bool)
+		n        int
+	}{
+		{SlotHeader, HeaderID, HeaderBadge, pending},
+		{SlotHeader, ActionsID, ActionsBadge, actions},
+		{SlotStatusBar, HeaderID, StatusPendingBadge, pending},
+		{SlotStatusBar, ActionsID, StatusActionsBadge, actions},
+	} {
+		if p, ok := c.badge(c.n, offline); ok {
+			s.set(ctx, c.slot, c.id, "", p, "")
+		} else {
+			s.remove(ctx, c.slot, c.id, "")
+		}
+	}
 }
 
 func mustJSON(v any) string {
