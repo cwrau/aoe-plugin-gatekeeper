@@ -351,7 +351,7 @@ decide routes.
 ## Development
 
 ```sh
-go run -C magefiles mage.go -w .. check   # fmt, vet, lint, race tests, build
+go run -C magefiles mage.go -w .. check   # stale generated files, fmt, vet, lint, race tests, build
 GATEKEEPER_SRC=/path/to/gatekeeper-mcp go run -C magefiles mage.go -w .. e2eReal
 nix-shell -p playwright-test --run 'go run -C magefiles mage.go -w .. e2eUI'
 ```

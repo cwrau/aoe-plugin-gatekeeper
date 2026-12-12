@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -35,7 +34,7 @@ func (p *tape) all() string {
 
 func fakeRemote(t *testing.T, h func(w http.ResponseWriter, r *http.Request, body string)) (*Remote, *tape) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "r.sock")
+	sock := socketPath(t, "r.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

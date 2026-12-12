@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
@@ -41,6 +43,41 @@ func pagesDeps() error {
 		return nil
 	}
 	return sh.RunV("npm", "ci", "--prefix", "pages", "--ignore-scripts")
+}
+
+var generatedFiles = []string{filepath.Join("pages", "approvals.html")}
+
+// Generated regenerates every generated file from its sources and fails when
+// that changed one, so a source or dependency change that was not followed by
+// a regeneration (e.g. a bumped marked) cannot pass. The regenerated file stays
+// in place, ready to commit.
+func Generated() error {
+	mg.Deps(pagesDeps)
+	before := map[string][]byte{}
+	for _, f := range generatedFiles {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		before[f] = b
+	}
+	if err := sh.RunV("go", "run", "./pages/genpage"); err != nil {
+		return err
+	}
+	var stale []string
+	for _, f := range generatedFiles {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(before[f], b) {
+			stale = append(stale, f)
+		}
+	}
+	if len(stale) > 0 {
+		return fmt.Errorf("generated files were stale and have been regenerated, commit them:\n%s", strings.Join(stale, "\n"))
+	}
+	return nil
 }
 
 // Test runs the full test suite.
@@ -113,5 +150,5 @@ func E2EUI() error {
 
 // Check runs everything a change should be gated on, cheapest failure first.
 func Check() {
-	mg.SerialDeps(pagesDeps, Fmt, Vet, Lint, TestRace, Build)
+	mg.SerialDeps(Generated, Fmt, Vet, Lint, TestRace, Build)
 }
