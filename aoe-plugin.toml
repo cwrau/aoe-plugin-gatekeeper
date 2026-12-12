@@ -36,8 +36,8 @@ command = [".aoe-build/gatekeeper-worker"]
 
 [[runtime.build]]
 # GOWORK=off (go build has no -workfile flag): the worker module has no
-# dependencies; ignore go.work so the build never resolves the magefiles module
-# graph or rewrites go.work.sum. The manifest has no env key, hence env(1).
+# dependencies; ignore any go.work above the checkout so the build never
+# resolves another module graph. The manifest has no env key, hence env(1).
 command = ["env", "GOWORK=off", "go", "build", "-o", ".aoe-build/gatekeeper-worker", "./cmd/gatekeeper-worker"]
 platforms = ["linux", "macos"]
 

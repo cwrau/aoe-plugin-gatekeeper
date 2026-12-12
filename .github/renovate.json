@@ -7,5 +7,32 @@
     "gomodTidy"
   ],
   "automerge": true,
-  "platformAutomerge": true
+  "platformAutomerge": true,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "nixpkgs revision of shell.nix (Playwright for e2eUI)",
+      "managerFilePatterns": [
+        "/^shell\\.nix$/"
+      ],
+      "matchStrings": [
+        "https://github\\.com/NixOS/nixpkgs/archive/(?<currentDigest>[0-9a-f]{40})\\.tar\\.gz"
+      ],
+      "datasourceTemplate": "git-refs",
+      "depNameTemplate": "nixpkgs",
+      "packageNameTemplate": "https://github.com/NixOS/nixpkgs",
+      "currentValueTemplate": "nixos-unstable",
+      "versioningTemplate": "git"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchDepNames": [
+        "nixpkgs"
+      ],
+      "schedule": [
+        "before 6am on monday"
+      ]
+    }
+  ]
 }
