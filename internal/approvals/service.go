@@ -56,13 +56,19 @@ type Service struct {
 	pushed        map[string]string // "slot/id/session" -> last payload JSON
 	sessions      map[string]bool   // AoE sessions with a pushed badge and pane
 	notified      map[string]bool
+
+	openMu sync.Mutex
+	opened map[string]time.Time
 }
+
+const openRepeat = 5 * time.Second
 
 func NewService(host Host, dial func(ctx context.Context) (Gatekeeper, error), log *slog.Logger) *Service {
 	return &Service{
 		Host: host, Dial: dial, Log: log, Store: NewStore(), Now: time.Now,
 		After: time.After, Refresh: time.Minute,
 		pushed: map[string]string{}, sessions: map[string]bool{}, notified: map[string]bool{},
+		opened: map[string]time.Time{},
 	}
 }
 
@@ -218,6 +224,9 @@ func (s *Service) Open(ctx context.Context, params json.RawMessage) {
 		s.Log.Warn("no gatekeeper page known for an open request")
 		return
 	}
+	if !s.claimOpen(p.ID) {
+		return
+	}
 	title := "Open approval " + p.ID + " on gatekeeper"
 	if listed {
 		title = clip("Decide on gatekeeper: "+Summary(it), 200)
@@ -229,6 +238,22 @@ func (s *Service) Open(ctx context.Context, params json.RawMessage) {
 	if _, err := s.Host.Call(ctx, "ui.open_url", req); err != nil {
 		s.Log.Warn("opening gatekeeper's page failed", "error", err)
 	}
+}
+
+func (s *Service) claimOpen(id string) bool {
+	s.openMu.Lock()
+	defer s.openMu.Unlock()
+	now := s.Now()
+	for k, at := range s.opened {
+		if now.Sub(at) >= openRepeat {
+			delete(s.opened, k)
+		}
+	}
+	if _, recent := s.opened[id]; recent {
+		return false
+	}
+	s.opened[id] = now
+	return true
 }
 
 // publish pushes every surface, skipping what did not change.

@@ -558,3 +558,32 @@ func TestOpenDoesNothingWithoutAKnownPage(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestOpenIgnoresARepeatForTheSameApprovalForAFewSeconds(t *testing.T) {
+	h, g := newHost(), newGK()
+	svc := newService(h, g)
+	var clock sync.Mutex
+	now := t0
+	svc.Now = func() time.Time { clock.Lock(); defer clock.Unlock(); return now }
+	advance := func(d time.Duration) { clock.Lock(); defer clock.Unlock(); now = now.Add(d) }
+	s, _ := start(t, svc, g)
+	s.feed("snapshot", "1", oneWithURL)
+	waitPage(t, h, func(p map[string]any) bool { return pendingCount(p) == 1 })
+
+	ctx := context.Background()
+	svc.Open(ctx, []byte(`{"id":"a1"}`))
+	advance(openRepeat - time.Millisecond)
+	svc.Open(ctx, []byte(`{"id":"a1"}`))
+	if got := openCalls(h); len(got) != 1 {
+		t.Fatalf("repeat inside the window: %+v", got)
+	}
+	svc.Open(ctx, []byte(`{"id":"c0ffee"}`))
+	if got := openCalls(h); len(got) != 2 {
+		t.Fatalf("another approval: %+v", got)
+	}
+	advance(time.Millisecond)
+	svc.Open(ctx, []byte(`{"id":"a1"}`))
+	if got := openCalls(h); len(got) != 3 {
+		t.Fatalf("after the window: %+v", got)
+	}
+}

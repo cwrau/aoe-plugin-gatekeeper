@@ -908,20 +908,69 @@ function isPageURL(url) {
   }
 }
 
-const opened = new Map();
+function isGatekeeperPage(url, id) {
+  if (!isPageURL(url) || !APPROVAL_ID.test(id)) return false;
+  const u = new URL(url);
+  return !u.search && !u.hash && u.pathname.endsWith("/p/" + id);
+}
 
-function openOnGatekeeper(id) {
-  opened.set(id, "asking");
+const OPENED_HOLD_MS = 2000;
+const NOTIFY_HOLD_MS = 15000;
+const opened = new Map();
+let openUrlSupported = null;
+
+function probeOpenUrl() {
+  call("openUrl", { url: "" }).then(
+    () => { openUrlSupported = true; render(true); },
+    (e) => {
+      const code = e && e.code;
+      if (code === "invalid_params") openUrlSupported = true;
+      else if (code === "unknown_method") openUrlSupported = false;
+      render(true);
+    },
+  );
+}
+
+function openBusy(id) {
+  const o = opened.get(id);
+  return !!o && (o.s === "asking" || Date.now() < o.until);
+}
+
+function setOpened(id, s, holdMs) {
+  opened.set(id, { s, until: holdMs ? Date.now() + holdMs : 0 });
+  if (holdMs) setTimeout(() => render(true), holdMs + 50);
   render(true);
+}
+
+function openViaNotification(id) {
   call("action", { method: "approval.open", params: { id } }).then(
-    () => { opened.set(id, "sent"); render(true); },
-    (e) => { opened.set(id, e && e.code === "read_only" ? "read_only" : "failed"); render(true); },
+    () => setOpened(id, "sent", NOTIFY_HOLD_MS),
+    (e) => setOpened(id, e && e.code === "read_only" ? "read_only" : "failed"),
+  );
+}
+
+function openOnGatekeeper(id, url) {
+  if (openBusy(id)) return;
+  const direct = openUrlSupported !== false && isGatekeeperPage(url, id);
+  setOpened(id, "asking");
+  if (!direct) return openViaNotification(id);
+  call("openUrl", { url }).then(
+    (r) => {
+      openUrlSupported = true;
+      if (r && r.opened === true) setOpened(id, "opened", OPENED_HOLD_MS);
+      else setOpened(id, "sent", NOTIFY_HOLD_MS);
+    },
+    (e) => {
+      if (e && e.code === "unknown_method") openUrlSupported = false;
+      openViaNotification(id);
+    },
   );
 }
 
 const OPENED_TEXT = {
-  asking: "Asking AoE to open it…",
-  sent: "AoE shows a notification for it: click that to open gatekeeper's page.",
+  asking: "Opening gatekeeper's page…",
+  opened: "Opened gatekeeper's page in a new tab.",
+  sent: "A notification will appear in a moment; click it to open gatekeeper's page.",
   read_only: "The dashboard is read-only, so it cannot open the page. Copy the link instead.",
   failed: "AoE did not take the request. Copy the link instead.",
 };
@@ -934,22 +983,24 @@ function gatekeeperLink(url, label, id) {
   a.href = url;
   a.target = "_blank";
   a.rel = "noopener noreferrer";
-  const canOpen = !ctx.readOnly && APPROVAL_ID.test(id);
+  const direct = openUrlSupported === true && isGatekeeperPage(url, id);
+  const canOpen = APPROVAL_ID.test(id) && (direct || !ctx.readOnly);
   const cp = button("Copy link", canOpen ? "btn" : "btn primary", () => copyText(url, cp));
   a.addEventListener("click", (e) => {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    if (canOpen) openOnGatekeeper(id);
+    if (canOpen) openOnGatekeeper(id, url);
     else copyText(url, cp);
   });
   row.appendChild(a);
-  if (canOpen) row.appendChild(button("Open on gatekeeper", "btn primary", () => openOnGatekeeper(id), opened.get(id) === "asking"));
+  if (canOpen) row.appendChild(button("Open on gatekeeper", "btn primary", () => openOnGatekeeper(id, url), openBusy(id)));
   row.appendChild(cp);
   box.appendChild(row);
   const asked = opened.get(id);
-  box.appendChild(el("p", "sub", asked ? OPENED_TEXT[asked] : canOpen
-    ? "Opening goes through an AoE notification, since this page may not open tabs itself."
-    : "Paste it into a new browser tab. The session's Approvals pane has a link that opens it directly."));
+  box.appendChild(el("p", "sub", asked ? OPENED_TEXT[asked.s] : !canOpen
+    ? "Paste it into a new browser tab. The session's Approvals pane has a link that opens it directly."
+    : direct ? "Opens gatekeeper's page in a new tab."
+    : "Opening goes through an AoE notification, since this page may not open tabs itself."));
   return box;
 }
 
@@ -1293,7 +1344,7 @@ function historyTable(rows) {
 
 function render(force) {
   if (!state) return;
-  const key = JSON.stringify([state, ctx, [...opened], focusId, [...titles], [...rawView], [...unfolded]]);
+  const key = JSON.stringify([state, ctx, [...opened], openUrlSupported, focusId, [...titles], [...rawView], [...unfolded]]);
   if (!force && key === lastKey) return;
   lastKey = key;
 
@@ -1383,7 +1434,7 @@ async function refresh() {
   }
 }
 
-connect().then(refresh, () => {
+connect().then(() => { probeOpenUrl(); return refresh(); }, () => {
   document.getElementById("notice").appendChild(el("div", "banner danger", "Could not reach the dashboard."));
 });
 setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
