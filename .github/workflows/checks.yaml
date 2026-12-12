@@ -40,13 +40,19 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: |
-            magefiles/go.sum
-            go.work.sum
+          cache-dependency-path: magefiles/go.sum
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
       - run: go run -C magefiles mage.go -w .. check
+      - name: Fail on files the check changed or created
+        run: |
+          git diff --exit-code
+          dirty=$(git status --porcelain)
+          if [ -n "$dirty" ]; then
+            printf '%s\n' "$dirty"
+            exit 1
+          fi
 
   ui:
     name: Playwright UI tests
@@ -58,9 +64,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: |
-            magefiles/go.sum
-            go.work.sum
+          cache-dependency-path: magefiles/go.sum
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable

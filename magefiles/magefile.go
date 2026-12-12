@@ -19,11 +19,9 @@ var Default = Check
 // workerBinary is the output path of aoe-plugin.toml's [[runtime.build]] command.
 const workerBinary = ".aoe-build/gatekeeper-worker"
 
-const golangciLintPkg = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
-
 // Build compiles the plugin worker binary.
 func Build() error {
-	// GOWORK=off mirrors the manifest build: independent of go.work.
+	// GOWORK=off mirrors the manifest build: independent of any go.work above the checkout.
 	return sh.RunWithV(map[string]string{"GOWORK": "off"}, "go", "build", "-o", workerBinary, "./cmd/gatekeeper-worker")
 }
 
@@ -105,9 +103,13 @@ func Fmt() error {
 	return nil
 }
 
-// Lint runs golangci-lint against the main module.
+// Lint runs golangci-lint, the tool pinned in magefiles/go.mod, against the main module.
 func Lint() error {
-	return sh.RunV("go", "run", golangciLintPkg, "run", "--build-tags", e2eTag, "./...")
+	bin, err := sh.Output("go", "-C", "magefiles", "tool", "-n", "golangci-lint")
+	if err != nil {
+		return err
+	}
+	return sh.RunV(bin, "run", "--build-tags", e2eTag, "./...")
 }
 
 // E2EReal runs the realgk end-to-end test against a real gatekeeper-mcp: it
