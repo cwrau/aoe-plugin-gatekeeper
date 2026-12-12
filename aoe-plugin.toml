@@ -23,7 +23,8 @@ description = "Routes a sandboxed session's MCP servers through gatekeeper-mcp s
 # notifications  - a toast when a tool call starts waiting for approval.
 # session.read   - session titles for the toast and the Approvals page (the
 #                  page's own session list and "open session" need it too).
-# browser_open   - the Approvals page's "Open on gatekeeper" button: the page
+# browser_open   - the Approvals page's "Open on gatekeeper" button (for an
+#                  approval and for a human action alike): the page
 #                  cannot open a tab from its sandboxed frame, so it asks the
 #                  dashboard (page bridge openUrl, api 39, feature-detected so
 #                  api_version stays 26) to open gatekeeper's page for that
@@ -53,6 +54,13 @@ platforms = ["linux", "macos"]
 [[ui]]
 slot = "header-start"
 id = "pending"
+
+# header-start: a second chip, "N actions needed", while gatekeeper waits for
+#   something only the user can do (a login, the card, a PIN). Read-only: the
+#   actions are done and closed on gatekeeper's side, the page links there.
+[[ui]]
+slot = "header-start"
+id = "actions"
 
 # row-badge and pane: the session row shows that this session is waiting; the
 # pane lists its waiting calls with a link to gatekeeper's page for each.

@@ -278,9 +278,29 @@ a web origin) each card and pane says to decide on gatekeeper's web page or
 from its notification, and links nowhere.
 
 Who may decide: whoever gatekeeper lets decide on its page. Being logged into
-the AoE dashboard grants nothing here: the worker's only plugin action is
-`approval.open`, which opens gatekeeper's page, and it never calls gatekeeper's
-decide routes.
+the AoE dashboard grants nothing here: the worker's only plugin actions are
+`approval.open` and `action.open`, which open gatekeeper's page, and it never
+calls gatekeeper's decide routes.
+
+### Human actions
+
+gatekeeper also raises human actions: things only the user can do, such as a
+browser login, a device code, plugging in the card, entering its PIN or signing
+on the phone. gatekeeper notifies the user itself and closes each action when
+it is done, canceled, replaced or expired; the plugin only shows them, read-only:
+
+- a second header chip, "N actions needed", next to the approvals count (left
+  out while gatekeeper is offline),
+- the same chip and a list on the **Approvals** page, each action with
+  gatekeeper's fixed summary, the time left and, when gatekeeper has a web
+  origin, an **Open on gatekeeper** link to `<web.origin>/act/<id>`.
+
+The link opens the same way as an approval's: through the dashboard's
+`openUrl` when it has one, else through the worker (`action.open`, by id only;
+the worker opens only the URL gatekeeper sent for that action). There is no
+button that does or closes an action. The worker learns the actions from the
+same event stream (`snapshot` carries `actions`, then `action` and
+`action_done` events) and shows no toast for them. Remote mode shows none yet.
 
 ## Security model and limits
 

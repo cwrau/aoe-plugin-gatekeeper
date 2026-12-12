@@ -269,6 +269,12 @@ func (s *Service) publish(ctx context.Context) {
 	} else {
 		s.remove(ctx, SlotHeader, HeaderID, "")
 	}
+	actions := s.Store.Actions()
+	if p, ok := ActionsBadge(len(actions), s.everConnected && !s.connected); ok {
+		s.set(ctx, SlotHeader, ActionsID, "", p, "")
+	} else {
+		s.remove(ctx, SlotHeader, ActionsID, "")
+	}
 	for sess, its := range by {
 		s.set(ctx, SlotBadge, BadgeID, sess, SessionBadge(its), "")
 		s.set(ctx, SlotPane, PaneID, sess, SessionPane(its, now), "")
@@ -284,7 +290,7 @@ func (s *Service) publish(ctx context.Context) {
 		s.sessions[sess] = true
 	}
 
-	page := PageState(items, s.Store.History(), s.Store.Origin(), s.connected, now)
+	page := PageState(items, s.Store.History(), actions, s.Store.Origin(), s.connected, now)
 	same := page
 	same.Now = "" // the clock alone is no reason to push again
 	s.set(ctx, SlotPage, PageID, "", page, mustJSON(same))

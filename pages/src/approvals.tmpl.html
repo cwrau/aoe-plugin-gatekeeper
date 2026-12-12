@@ -158,7 +158,11 @@
 </header>
 <div id="notice"></div>
 <main>
-  <h2 class="group">Waiting for you <span id="count" class="count" hidden></span></h2>
+  <h2 class="group">Waiting for you <span id="count" class="count" hidden></span> <span id="actchip" class="chip warn" hidden></span></h2>
+  <section id="actsec" aria-label="Actions needed" hidden>
+    <p class="sub">Gatekeeper needs you for these, for example to log in or to plug in the card. Gatekeeper closes each one itself once it is done.</p>
+    <div id="actions"></div>
+  </section>
   <div id="cards"></div>
   <div id="more"></div>
   <h2 class="group">Recent decisions</h2>
@@ -177,6 +181,18 @@ const PLUGIN_ID = "io.cwrau.gatekeeper";
 const PAGE_ID = "approvals";
 const REFRESH_MS = 2000;
 const APPROVAL_ID = /^[0-9a-f]{1,64}$/;
+const ACTION_ID = /^[0-9a-f]{12}$/;
+const TARGET_ID = { approval: APPROVAL_ID, action: ACTION_ID };
+const TARGET_PATH = { approval: "/p/", action: "/act/" };
+const OPEN_METHOD = { approval: "approval.open", action: "action.open" };
+const ACTION_KIND = {
+  oauth_login: "login",
+  browser_login: "browser login",
+  device_code: "device code",
+  card_missing: "card missing",
+  pin_needed: "PIN",
+  phone_sign: "phone signature",
+};
 const BY = {
   "ext:aoe-ui": "aoe (older plugin)",
   "approval-page": "notification link",
@@ -360,10 +376,26 @@ function isPageURL(url) {
   }
 }
 
-function isGatekeeperPage(url, id) {
-  if (!isPageURL(url) || !APPROVAL_ID.test(id)) return false;
+function approvalTarget(id) {
+  return { kind: "approval", id };
+}
+
+function actionTarget(id) {
+  return { kind: "action", id };
+}
+
+function targetKey(t) {
+  return t.kind + ":" + t.id;
+}
+
+function validTarget(t) {
+  return Object.hasOwn(TARGET_ID, t.kind) && typeof t.id === "string" && TARGET_ID[t.kind].test(t.id);
+}
+
+function isGatekeeperPage(url, t) {
+  if (!isPageURL(url) || !validTarget(t)) return false;
   const u = new URL(url);
-  return !u.search && !u.hash && u.pathname.endsWith("/p/" + id);
+  return !u.search && !u.hash && u.pathname.endsWith(TARGET_PATH[t.kind] + t.id);
 }
 
 const OPENED_HOLD_MS = 2000;
@@ -383,38 +415,39 @@ function probeOpenUrl() {
   );
 }
 
-function openBusy(id) {
-  const o = opened.get(id);
+function openBusy(t) {
+  const o = opened.get(targetKey(t));
   return !!o && (o.s === "asking" || Date.now() < o.until);
 }
 
-function setOpened(id, s, holdMs) {
-  opened.set(id, { s, until: holdMs ? Date.now() + holdMs : 0 });
+function setOpened(t, s, holdMs) {
+  opened.set(targetKey(t), { s, until: holdMs ? Date.now() + holdMs : 0 });
   if (holdMs) setTimeout(() => render(true), holdMs + 50);
   render(true);
 }
 
-function openViaNotification(id) {
-  call("action", { method: "approval.open", params: { id } }).then(
-    () => setOpened(id, "sent", NOTIFY_HOLD_MS),
-    (e) => setOpened(id, e && e.code === "read_only" ? "read_only" : "failed"),
+function openViaNotification(t) {
+  const id = t.id;
+  call("action", { method: OPEN_METHOD[t.kind], params: { id } }).then(
+    () => setOpened(t, "sent", NOTIFY_HOLD_MS),
+    (e) => setOpened(t, e && e.code === "read_only" ? "read_only" : "failed"),
   );
 }
 
-function openOnGatekeeper(id, url) {
-  if (openBusy(id)) return;
-  const direct = openUrlSupported !== false && isGatekeeperPage(url, id);
-  setOpened(id, "asking");
-  if (!direct) return openViaNotification(id);
+function openOnGatekeeper(t, url) {
+  if (!validTarget(t) || openBusy(t)) return;
+  const direct = openUrlSupported !== false && isGatekeeperPage(url, t);
+  setOpened(t, "asking");
+  if (!direct) return openViaNotification(t);
   call("openUrl", { url }).then(
     (r) => {
       openUrlSupported = true;
-      if (r && r.opened === true) setOpened(id, "opened", OPENED_HOLD_MS);
-      else setOpened(id, "sent", NOTIFY_HOLD_MS);
+      if (r && r.opened === true) setOpened(t, "opened", OPENED_HOLD_MS);
+      else setOpened(t, "sent", NOTIFY_HOLD_MS);
     },
     (e) => {
       if (e && e.code === "unknown_method") openUrlSupported = false;
-      openViaNotification(id);
+      openViaNotification(t);
     },
   );
 }
@@ -427,7 +460,7 @@ const OPENED_TEXT = {
   failed: "AoE did not take the request. Copy the link instead.",
 };
 
-function gatekeeperLink(url, label, id) {
+function gatekeeperLink(url, label, t) {
   const box = el("div", "decide");
   box.appendChild(el("span", "label", label));
   const row = el("div", "row");
@@ -435,22 +468,22 @@ function gatekeeperLink(url, label, id) {
   a.href = url;
   a.target = "_blank";
   a.rel = "noopener noreferrer";
-  const direct = openUrlSupported === true && isGatekeeperPage(url, id);
-  const canOpen = APPROVAL_ID.test(id) && (direct || !ctx.readOnly);
+  const direct = openUrlSupported === true && isGatekeeperPage(url, t);
+  const canOpen = validTarget(t) && (direct || !ctx.readOnly);
   const cp = button("Copy link", canOpen ? "btn" : "btn primary", () => copyText(url, cp));
   a.addEventListener("click", (e) => {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    if (canOpen) openOnGatekeeper(id, url);
+    if (canOpen) openOnGatekeeper(t, url);
     else copyText(url, cp);
   });
   row.appendChild(a);
-  if (canOpen) row.appendChild(button("Open on gatekeeper", "btn primary", () => openOnGatekeeper(id, url), openBusy(id)));
+  if (canOpen) row.appendChild(button("Open on gatekeeper", "btn primary", () => openOnGatekeeper(t, url), openBusy(t)));
   row.appendChild(cp);
   box.appendChild(row);
-  const asked = opened.get(id);
+  const asked = opened.get(targetKey(t));
   box.appendChild(el("p", "sub", asked ? OPENED_TEXT[asked.s] : !canOpen
-    ? "Paste it into a new browser tab. The session's Approvals pane has a link that opens it directly."
+    ? (t.kind === "approval" ? "Paste it into a new browser tab. The session's Approvals pane has a link that opens it directly." : "Paste it into a new browser tab.")
     : direct ? "Opens gatekeeper's page in a new tab."
     : "Opening goes through an AoE notification, since this page may not open tabs itself."));
   return box;
@@ -758,12 +791,53 @@ function card(p) {
     actions.appendChild(el("span", "banner warn", "Part of this call is too long to show in full here. Gatekeeper's page shows all of it."));
   }
   if (typeof p.url === "string" && isPageURL(p.url)) {
-    actions.appendChild(gatekeeperLink(p.url, "Decide on gatekeeper", p.id));
+    actions.appendChild(gatekeeperLink(p.url, "Decide on gatekeeper", approvalTarget(p.id)));
   } else {
     actions.appendChild(el("span", "banner warn", "Gatekeeper sent no link for this call. Decide it on gatekeeper's web page or from its notification."));
   }
   c.appendChild(actions);
   return c;
+}
+
+function actionCard(a) {
+  const c = el("article", "card action");
+  c.dataset.actionId = a.id;
+  const head = el("div", "head");
+  const top = el("div", "row");
+  top.appendChild(chip(Object.hasOwn(ACTION_KIND, a.kind) ? ACTION_KIND[a.kind] : String(a.kind), "warn"));
+  head.appendChild(top);
+  head.appendChild(el("div", "summary", String(a.summary || a.kind)));
+  const when = el("div", "sub");
+  when.appendChild(document.createTextNode("raised " + fmtTime(a.createdAt) + " · "));
+  const left = el("span", "expires", remaining(a.expiresAt));
+  left.dataset.expires = a.expiresAt;
+  when.appendChild(left);
+  head.appendChild(when);
+  if (SafeMd.hidden(String(a.summary) + "\n" + String(a.kind)).length) head.appendChild(el("p", "sub", "The text contains invisible or direction-changing characters. They are shown as ⟦U+XXXX⟧ markers."));
+  c.appendChild(head);
+  const target = actionTarget(a.id);
+  if (typeof a.url === "string" && isPageURL(a.url) && validTarget(target)) {
+    const foot = el("div", "actions");
+    foot.appendChild(gatekeeperLink(a.url, "Do this on gatekeeper", target));
+    c.appendChild(foot);
+  }
+  return c;
+}
+
+function renderActions(list) {
+  const chipEl = document.getElementById("actchip");
+  chipEl.textContent = list.length + (list.length === 1 ? " action needed" : " actions needed");
+  chipEl.hidden = !list.length;
+  document.getElementById("actsec").hidden = !list.length;
+  const box = document.getElementById("actions");
+  box.replaceChildren();
+  for (const a of list) {
+    try {
+      box.appendChild(actionCard(a));
+    } catch (e) {
+      box.appendChild(el("div", "banner warn", "An action could not be displayed. Gatekeeper's web page lists it."));
+    }
+  }
 }
 
 function outcomeChip(d) {
@@ -810,13 +884,14 @@ function render(force) {
   if (focusId && !state.pending.some((p) => p.id === focusId) && !state.history.some((d) => d.id === focusId)) {
     const missing = el("div", "banner info", "The approval this link points to is not listed here: it is no longer waiting, belongs to another machine, or this page has not seen it yet.");
     const there = typeof state.gatekeeper === "string" && APPROVAL_ID.test(focusId) ? state.gatekeeper + "/p/" + focusId : "";
-    if (isPageURL(there)) missing.appendChild(gatekeeperLink(there, "Open it on gatekeeper", focusId));
+    if (isPageURL(there)) missing.appendChild(gatekeeperLink(there, "Open it on gatekeeper", approvalTarget(focusId)));
     notice.appendChild(missing);
   }
 
   const count = document.getElementById("count");
   count.textContent = state.pending.length + (state.more ? "+" + state.more : "");
   count.hidden = !state.pending.length;
+  renderActions(Array.isArray(state.actions) ? state.actions : []);
   const cards = document.getElementById("cards");
   cards.replaceChildren();
   if (!state.pending.length) cards.appendChild(el("div", "empty", state.connected ? "Nothing is waiting." : ""));
