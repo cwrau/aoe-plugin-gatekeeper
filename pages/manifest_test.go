@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/approvals"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/service"
 )
 
 // The manifest must declare every UI slot the worker pushes to (AoE rejects a
@@ -52,6 +53,7 @@ func TestManifestDeclaresEveryApprovalSlot(t *testing.T) {
 		{approvals.SlotBadge, approvals.BadgeID},
 		{approvals.SlotPane, approvals.PaneID},
 		{approvals.SlotPage, approvals.PageID},
+		{service.StatusSlot, service.StatusID},
 	}
 	for _, w := range want {
 		found := false
@@ -118,19 +120,49 @@ func TestManifestAPIVersionCoversThePageAndHeaderSlots(t *testing.T) {
 	}
 }
 
-func TestManifestOffersTheModeSettingWithLocalAsDefault(t *testing.T) {
+func setting(t *testing.T, key string) string {
+	t.Helper()
 	m := manifest(t)
-	i := strings.Index(m, `key = "mode"`)
+	i := strings.Index(m, `key = "`+key+`"`)
 	if i < 0 {
-		t.Fatal("no mode setting")
+		t.Fatalf("no %s setting", key)
 	}
 	block := m[i:]
 	if j := strings.Index(block, "[[settings]]"); j >= 0 {
 		block = block[:j]
 	}
+	return block
+}
+
+func TestManifestOffersTheModeSettingWithLocalAsDefault(t *testing.T) {
+	block := setting(t, "mode")
 	for _, want := range []string{`type = "select"`, `options = ["local", "remote"]`, `default = "local"`} {
 		if !strings.Contains(block, want) {
 			t.Errorf("mode setting lacks %s", want)
+		}
+	}
+}
+
+func TestManifestHookSeesEverySession(t *testing.T) {
+	m := manifest(t)
+	i := strings.Index(m, "[hooks.mcp_rewrite]")
+	if i < 0 {
+		t.Fatal("no mcp_rewrite hook")
+	}
+	block := m[i:]
+	if j := strings.Index(block[1:], "\n["); j >= 0 {
+		block = block[:j+1]
+	}
+	if !strings.Contains(block, `applies_to = "all"`) {
+		t.Fatalf("host sessions must be registered too: %s", block)
+	}
+}
+
+func TestManifestOffersHostPassthroughOnByDefault(t *testing.T) {
+	block := setting(t, "host_passthrough")
+	for _, want := range []string{`type = "bool"`, `default = true`} {
+		if !strings.Contains(block, want) {
+			t.Errorf("host_passthrough setting lacks %s", want)
 		}
 	}
 }

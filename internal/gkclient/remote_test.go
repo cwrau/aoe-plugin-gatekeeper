@@ -83,7 +83,7 @@ func TestRemoteRegisterSendsNoProfileAndTheProxyAnswerIsParsed(t *testing.T) {
 	c, rec := fakeRemote(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
 		_, _ = w.Write([]byte(`{"id":"0123456789abcdef","token":"tok","expires_at":"2026-12-03T00:00:00Z","upstreams":[]}`))
 	})
-	id, tok, err := c.Register(context.Background(), "aoe:s1", "dev", []pathmap.Pair{{Container: "/workspace/x", Host: "/h/x"}}, 24*time.Hour)
+	id, tok, err := c.Register(context.Background(), "aoe:s1", "dev", []pathmap.Pair{{Container: "/workspace/x", Host: "/h/x"}}, 24*time.Hour, false)
 	if err != nil || id != "0123456789abcdef" || tok != "tok" {
 		t.Fatalf("%q %q %v", id, tok, err)
 	}
@@ -94,6 +94,9 @@ func TestRemoteRegisterSendsNoProfileAndTheProxyAnswerIsParsed(t *testing.T) {
 	}
 	if _, has := body["profile"]; has {
 		t.Fatalf("a remote host's profile is decided on the main gatekeeper: %v", body)
+	}
+	if _, has := body["sandboxed"]; has {
+		t.Fatalf("the remote admin socket does not take sandboxed: %v", body)
 	}
 	if body["label"] != "aoe:s1" || body["expires_in"] != "24h0m0s" {
 		t.Fatalf("%v", body)

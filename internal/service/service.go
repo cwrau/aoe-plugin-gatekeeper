@@ -41,6 +41,10 @@ const rewriteBudget = 8 * time.Second
 
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,120}$`)
 
+func validSessionID(id string) bool {
+	return sessionIDPattern.MatchString(id) && id != "." && id != ".."
+}
+
 // cleanupCtx returns a fresh context that outlives cancellation of ctx.
 func (s *Service) cleanupCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), s.cleanup)
@@ -48,7 +52,7 @@ func (s *Service) cleanupCtx(ctx context.Context) (context.Context, context.Canc
 
 // Gatekeeper is the subset of the gatekeeper admin API the service needs.
 type Gatekeeper interface {
-	Register(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration) (id, token string, err error)
+	Register(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration, sandboxed bool) (id, token string, err error)
 	SetUpstreams(ctx context.Context, id string, defs map[string]rewrite.Server) error
 	List(ctx context.Context) ([]gkclient.Session, error)
 	Revoke(ctx context.Context, id string) error
@@ -67,12 +71,20 @@ type TokenStore interface {
 	Put(ctx context.Context, sessionID, token string, expires time.Time) error
 }
 
+// Status shows on a host session's row why it started without servers.
+type Status interface {
+	Failed(ctx context.Context, sessionID, reason string)
+	Registered(ctx context.Context, sessionID string)
+}
+
 // Settings are the per-call plugin settings.
 type Settings struct {
-	Profile string
-	Remote  bool
-	Expiry  time.Duration
-	Rules   []rules.Rule
+	Profile         string
+	Remote          bool
+	Expiry          time.Duration
+	Rules           []rules.Rule
+	HostPassthrough bool
+	StateDir        string
 }
 
 // Service implements the mcp.rewrite hook.
@@ -84,9 +96,15 @@ type Service struct {
 	total     time.Duration // whole Rewrite including success-path revokes
 	cleanup   time.Duration // revoke of an unused new session on failure
 	minRevoke time.Duration
+	now       func() time.Time
+
+	Status Status
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
+
+	regMu sync.Mutex
+	regs  map[string]*registration
 }
 
 // New builds a Service around a fixed Gatekeeper.
@@ -100,7 +118,7 @@ func New(gk Gatekeeper, tokens TokenStore, settings func(context.Context) (Setti
 // NewWithSetup builds a Service whose settings and Gatekeeper come from one
 // per-call setup function, so settings are loaded exactly once per Rewrite.
 func NewWithSetup(tokens TokenStore, setup func(context.Context) (Settings, Gatekeeper, error), logger *slog.Logger) *Service {
-	return &Service{setup: setup, tokens: tokens, logger: logger, budget: rewriteBudget, total: totalBudget, cleanup: cleanupTimeout, minRevoke: minRevokeBudget, locks: map[string]*sync.Mutex{}}
+	return &Service{setup: setup, tokens: tokens, logger: logger, budget: rewriteBudget, total: totalBudget, cleanup: cleanupTimeout, minRevoke: minRevokeBudget, now: time.Now, locks: map[string]*sync.Mutex{}, regs: map[string]*registration{}}
 }
 
 func (s *Service) lockFor(id string) *sync.Mutex {
@@ -116,104 +134,170 @@ func (s *Service) lockFor(id string) *sync.Mutex {
 
 func label(sessionID string) string { return "aoe:" + sessionID }
 
+func unchanged() rewrite.Response {
+	return rewrite.Response{Drop: []string{}, Add: []rewrite.Server{}}
+}
+
+type dropAll struct {
+	Drop string           `json:"drop"`
+	Add  []rewrite.Server `json:"add"`
+}
+
+func noServers() dropAll {
+	return dropAll{Drop: "*", Add: []rewrite.Server{}}
+}
+
 // Rewrite is the jsonrpc.Handler for mcp.rewrite. Every error path leaves the
 // host to forward zero servers; nothing here ever returns an original server.
 // Returned errors travel to the host verbatim and must stay secret-free.
 func (s *Service) Rewrite(ctx context.Context, params json.RawMessage) (any, error) {
 	start := time.Now()
 	var sessionID string
-	res, err := s.rewrite(ctx, start, params, &sessionID)
-	if err != nil {
-		// AoE discards the error text and only records a rejection, so this log
-		// is the only place the reason survives. Errors are secret-free by
-		// construction; never log params or anything derived from them.
-		args := []any{"error", err}
-		if sessionID != "" {
-			args = append([]any{"aoe_session", sessionID}, args...)
+	var host bool
+	res, err := s.rewrite(ctx, start, params, &sessionID, &host)
+	if err == nil {
+		if host && s.Status != nil && sessionID != "" {
+			s.Status.Registered(ctx, sessionID)
 		}
-		s.logger.Warn("mcp.rewrite failed", args...)
+		return res, nil
 	}
-	return res, err
+	// AoE discards the error text and only records a rejection, so this log
+	// is the only place the reason survives. Errors are secret-free by
+	// construction; never log params or anything derived from them.
+	args := []any{"error", err}
+	if sessionID != "" {
+		args = append([]any{"aoe_session", sessionID}, args...)
+	}
+	s.logger.Warn("mcp.rewrite failed", args...)
+	if !host {
+		return nil, err
+	}
+	if s.Status != nil && sessionID != "" {
+		s.Status.Failed(ctx, sessionID, "gatekeeper registration failed, the session started without MCP servers: "+err.Error())
+	}
+	return noServers(), nil
 }
 
-func (s *Service) rewrite(ctx context.Context, start time.Time, params json.RawMessage, sessionID *string) (any, error) {
+func (s *Service) rewrite(ctx context.Context, start time.Time, params json.RawMessage, sessionID *string, host *bool) (any, error) {
 	ctx, cancelBudget := context.WithTimeout(ctx, s.budget)
 	defer cancelBudget()
 	var req rewrite.Request
 	if err := json.Unmarshal(params, &req); err != nil {
 		return nil, errors.New("invalid mcp.rewrite request")
 	}
+	*host = !req.Sandboxed
 	if req.SessionID == "" {
 		return nil, errors.New("mcp.rewrite request has no session_id")
 	}
-	if !sessionIDPattern.MatchString(req.SessionID) {
+	if !validSessionID(req.SessionID) {
 		return nil, errors.New("mcp.rewrite request has an invalid session_id")
 	}
 	*sessionID = req.SessionID
-	if !req.Sandboxed {
-		return nil, errors.New("gatekeeper plugin only serves sandboxed sessions")
-	}
-	cfg, gk, err := s.setup(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("plugin settings: %w", err)
-	}
-	if cfg.Expiry <= 0 || cfg.Expiry > maxExpiry {
-		return nil, errors.New("plugin settings: session expiry must be positive and at most 720h")
-	}
-	plan, err := rewrite.MakePlan(req, cfg.Rules)
-	if err != nil {
-		return nil, err
-	}
-	var mounts []pathmap.Mount
-	if req.Sandbox != nil {
-		mounts = req.Sandbox.Mounts
-	}
-	paths, err := pathmap.Pairs(mounts)
-	if err != nil {
-		return nil, err
-	}
 
 	l := s.lockFor(req.SessionID)
 	l.Lock()
 	defer l.Unlock()
 
+	reg, res, err := s.register(ctx, start, req)
+	s.setReg(req.SessionID, reg)
+	return res, err
+}
+
+func (s *Service) register(ctx context.Context, start time.Time, req rewrite.Request) (*registration, any, error) {
+	cfg, gk, err := s.setup(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("plugin settings: %w", err)
+	}
+	if cfg.Expiry <= 0 || cfg.Expiry > maxExpiry {
+		return nil, nil, errors.New("plugin settings: session expiry must be positive and at most 720h")
+	}
+	if !req.Sandboxed && cfg.Remote {
+		return nil, unchanged(), nil
+	}
+	r := &registration{
+		gk: gk, session: req.SessionID, label: label(req.SessionID), profile: cfg.Profile,
+		sandboxed: req.Sandboxed, expiry: cfg.Expiry,
+	}
+	res := unchanged()
+	var plan rewrite.Plan
+	if req.Sandboxed || !cfg.HostPassthrough {
+		if plan, err = rewrite.MakePlan(req, cfg.Rules); err != nil {
+			return nil, nil, err
+		}
+		r.names, r.defs, r.putToken = plan.Proxied, plan.Upstreams, true
+		res = plan.Response()
+	}
+	if req.Sandboxed {
+		var mounts []pathmap.Mount
+		if req.Sandbox != nil {
+			mounts = req.Sandbox.Mounts
+		}
+		if r.paths, err = pathmap.Pairs(mounts); err != nil {
+			return nil, nil, err
+		}
+	} else if usableDir(req.Cwd) {
+		r.paths = identity(req.Cwd)
+	} else if r.paths, err = emptyFolder(cfg.StateDir, req.SessionID); err != nil {
+		return nil, nil, err
+	}
+
 	existing, err := gk.List(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list gatekeeper sessions: %w", err)
+		return nil, nil, fmt.Errorf("list gatekeeper sessions: %w", err)
 	}
 	var old []string
 	for _, sess := range existing {
-		if sess.Label == label(req.SessionID) {
+		if sess.Label == r.label {
 			old = append(old, sess.ID)
 		}
 	}
+	err = s.create(ctx, r)
+	if !req.Sandboxed && refusedHostDir(err) && usableDir(req.Cwd) {
+		if r.paths, err = emptyFolder(cfg.StateDir, req.SessionID); err != nil {
+			return nil, nil, err
+		}
+		err = s.create(ctx, r)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	s.revokeOld(ctx, r.gk, old, start.Add(s.total))
+	s.logger.Info("mcp.rewrite", "aoe_session", req.SessionID, "sandboxed", req.Sandboxed, "proxied", plan.Proxied, "dropped", plan.Dropped)
+	return r, res, nil
+}
+
+func (s *Service) create(ctx context.Context, r *registration) error {
 	var id, token string
-	if nr, ok := gk.(NamedRegistrar); ok {
-		id, token, err = nr.RegisterNamed(ctx, label(req.SessionID), cfg.Profile, paths, cfg.Expiry, plan.Proxied)
-		if err != nil {
-			return nil, fmt.Errorf("register gatekeeper session: %w", err)
+	var err error
+	if nr, ok := r.gk.(NamedRegistrar); ok {
+		if id, token, err = nr.RegisterNamed(ctx, r.label, r.profile, r.paths, r.expiry, r.names); err != nil {
+			return fmt.Errorf("register gatekeeper session: %w", err)
 		}
 	} else {
-		id, token, err = gk.Register(ctx, label(req.SessionID), cfg.Profile, paths, cfg.Expiry)
-		if err != nil {
-			return nil, fmt.Errorf("register gatekeeper session: %w", err)
+		if id, token, err = r.gk.Register(ctx, r.label, r.profile, r.paths, r.expiry, r.sandboxed); err != nil {
+			return fmt.Errorf("register gatekeeper session: %w", err)
 		}
 		// From here on a session exists; each cleanup phase gets a fresh context
 		// so it completes even if ctx is cancelled or SetUpstreams ate the time.
-		if err := gk.SetUpstreams(ctx, id, plan.Upstreams); err != nil {
-			s.revokeUnused(ctx, gk, id)
-			return nil, fmt.Errorf("register upstreams: %w", err)
+		if r.defs != nil {
+			if err := r.gk.SetUpstreams(ctx, id, r.defs); err != nil {
+				s.revokeUnused(ctx, r.gk, id)
+				return fmt.Errorf("register upstreams: %w", err)
+			}
 		}
 	}
+	now := s.now()
 	// The token goes into the store before the old session is revoked. A
-	// session nobody can proxy for is useless, so a store failure fails the hook.
-	if err := s.tokens.Put(ctx, req.SessionID, token, time.Now().Add(cfg.Expiry)); err != nil {
-		s.revokeUnused(ctx, gk, id)
-		return nil, fmt.Errorf("store gatekeeper token: %w", err)
+	// session nobody can proxy for is useless, so a store failure fails.
+	if r.putToken {
+		if err := s.tokens.Put(ctx, r.session, token, now.Add(r.expiry)); err != nil {
+			s.revokeUnused(ctx, r.gk, id)
+			return fmt.Errorf("store gatekeeper token: %w", err)
+		}
 	}
-	s.revokeOld(ctx, gk, old, start.Add(s.total))
-	s.logger.Info("mcp.rewrite", "aoe_session", req.SessionID, "proxied", plan.Proxied, "dropped", plan.Dropped)
-	return plan.Response(), nil
+	r.id, r.registered, r.expires = id, now, now.Add(r.expiry)
+	r.due, r.retry = now.Add(r.expiry*renewAt/100), 0
+	return nil
 }
 
 // revokeUnused revokes a session registered by a Rewrite that then failed.

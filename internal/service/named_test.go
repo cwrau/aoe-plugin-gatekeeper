@@ -22,7 +22,7 @@ func (n *namedGK) RegisterNamed(ctx context.Context, label, profile string, path
 		return "", "", n.failReg
 	}
 	n.names = names
-	return n.Register(ctx, label, profile, paths, exp)
+	return n.Register(ctx, label, profile, paths, exp, true)
 }
 
 func TestANamedRegistrarCreatesTheSessionOnceWithTheNames(t *testing.T) {

@@ -113,6 +113,16 @@ func (s *syncBuffer) String() string {
 // worker logged at Debug level.
 func runWorkerSeq(t *testing.T, kv *testkv.KV, valueSets []map[string]string, requests []string) ([]string, int, string) {
 	t.Helper()
+	lines, gets, logs, _ := runWorkerUI(t, kv, valueSets, requests)
+	return lines, gets, logs
+}
+
+// runWorkerUI is runWorkerSeq that also answers the worker's ui.* calls and
+// returns them.
+func runWorkerUI(t *testing.T, kv *testkv.KV, valueSets []map[string]string, requests []string) ([]string, int, string, []string) {
+	t.Helper()
+	var uiMu sync.Mutex
+	var uiCalls []string
 	workerOutR, workerOutW := io.Pipe() // worker stdout -> host
 	hostOutR, hostOutW := io.Pipe()     // host -> worker stdin
 
@@ -146,6 +156,13 @@ func runWorkerSeq(t *testing.T, kv *testkv.KV, valueSets []map[string]string, re
 			}
 			if res, ok := kv.Answer(m.Method, m.Params.Key, m.Params.Value, m.Params.Expected); ok {
 				_, _ = io.WriteString(hostOutW, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":`+res+`}`+"\n")
+				continue
+			}
+			if strings.HasPrefix(m.Method, "ui.") && len(m.ID) > 0 {
+				uiMu.Lock()
+				uiCalls = append(uiCalls, sc.Text())
+				uiMu.Unlock()
+				_, _ = io.WriteString(hostOutW, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":{}}`+"\n")
 				continue
 			}
 			if m.Method != "config.get" {
@@ -188,7 +205,9 @@ func runWorkerSeq(t *testing.T, kv *testkv.KV, valueSets []map[string]string, re
 	}
 	_ = workerOutW.Close()
 	scanDone.Wait()
-	return lines, int(configGets.Load()), logs.String()
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	return lines, int(configGets.Load()), logs.String(), uiCalls
 }
 
 // runWorker sends one request and returns its reply, the config.get count and
@@ -221,8 +240,8 @@ func TestEndToEndRewrite(t *testing.T) {
 		t.Errorf("worker logged nothing about the call (%d bytes)", len(logs))
 	}
 	secretFree(t, "worker log", logs)
-	if gets != 5 {
-		t.Errorf("config.get calls: %d, want 5", gets)
+	if gets != 6 {
+		t.Errorf("config.get calls: %d, want 6", gets)
 	}
 
 	var reply struct {
@@ -331,8 +350,8 @@ func TestEndToEndSettingsAreReReadPerCall(t *testing.T) {
 	first := map[string]string{"admin_socket": string(sockJSON), "rules": `[{"match":"fs","mode":"passthrough"}]`}
 	second := map[string]string{"admin_socket": string(sockJSON), "rules": `[{"match":"ha","mode":"drop"}]`}
 	lines, gets, logs := runWorkerSeq(t, testkv.New(), []map[string]string{first, second}, []string{e2eRequest, strings.Replace(e2eRequest, `"h-1"`, `"h-2"`, 1)})
-	if gets != 10 {
-		t.Errorf("config.get calls: %d, want 10 (5 per call, nothing cached)", gets)
+	if gets != 12 {
+		t.Errorf("config.get calls: %d, want 12 (6 per call, nothing cached)", gets)
 	}
 	secretFree(t, "worker log", logs)
 

@@ -82,7 +82,7 @@ func NewRemote(socketPath string) *Remote {
 type Remote struct{ *Client }
 
 func (r *Remote) RegisterNamed(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration, names []string) (string, string, error) {
-	return r.register(ctx, label, profile, paths, expiresIn, names)
+	return r.register(ctx, label, profile, paths, expiresIn, names, nil)
 }
 
 // def is the upstream definition as gatekeeper accepts it: rewrite.Server
@@ -140,8 +140,8 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	return nil
 }
 
-func (c *Client) Register(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration) (string, string, error) {
-	return c.register(ctx, label, profile, paths, expiresIn, nil)
+func (c *Client) Register(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration, sandboxed bool) (string, string, error) {
+	return c.register(ctx, label, profile, paths, expiresIn, nil, &sandboxed)
 }
 
 func upstreamNames(defs map[string]rewrite.Server) []string {
@@ -153,16 +153,17 @@ func upstreamNames(defs map[string]rewrite.Server) []string {
 	return names
 }
 
-func (c *Client) register(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration, names []string) (string, string, error) {
+func (c *Client) register(ctx context.Context, label, profile string, paths []pathmap.Pair, expiresIn time.Duration, names []string, sandboxed *bool) (string, string, error) {
 	req := struct {
 		Label     string         `json:"label"`
 		Profile   string         `json:"profile,omitempty"`
 		PathMap   []pathmap.Pair `json:"path_map"`
 		ExpiresIn string         `json:"expires_in,omitempty"`
 		Upstreams []string       `json:"upstreams,omitempty"`
-	}{Label: label, Profile: profile, PathMap: paths, Upstreams: names}
+		Sandboxed *bool          `json:"sandboxed,omitempty"`
+	}{Label: label, Profile: profile, PathMap: paths, Upstreams: names, Sandboxed: sandboxed}
 	if c.remote {
-		req.Profile = ""
+		req.Profile, req.Sandboxed = "", nil
 	}
 	if expiresIn > 0 {
 		req.ExpiresIn = expiresIn.String()

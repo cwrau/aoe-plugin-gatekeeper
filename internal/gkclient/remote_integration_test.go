@@ -67,7 +67,7 @@ func (p liveProxy) register(t *testing.T, label string, expires time.Duration) (
 	t.Helper()
 	var id, tok string
 	err := patient(func() (err error) {
-		id, tok, err = p.c.Register(context.Background(), label, "ignored-profile", []pathmap.Pair{{Container: "/workspace/x", Host: p.work}}, expires)
+		id, tok, err = p.c.Register(context.Background(), label, "ignored-profile", []pathmap.Pair{{Container: "/workspace/x", Host: p.work}}, expires, false)
 		return err
 	})
 	if err != nil {
@@ -149,10 +149,10 @@ func TestLiveRemoteSessionLifecycle(t *testing.T) {
 func TestLiveRemoteRegisterRequestBodiesAreAccepted(t *testing.T) {
 	p := liveRemote(t)
 	ctx := context.Background()
-	if _, _, err := p.c.Register(ctx, "aoe:bad", "", []pathmap.Pair{{Container: "/workspace/x", Host: "relative/path"}}, time.Hour); err == nil {
+	if _, _, err := p.c.Register(ctx, "aoe:bad", "", []pathmap.Pair{{Container: "/workspace/x", Host: "relative/path"}}, time.Hour, false); err == nil {
 		t.Fatal("a relative host path must be refused")
 	}
-	if _, _, err := p.c.Register(ctx, "aoe:bad", "", nil, time.Hour); err == nil {
+	if _, _, err := p.c.Register(ctx, "aoe:bad", "", nil, time.Hour, false); err == nil {
 		t.Fatal("no path map must be refused")
 	}
 }
