@@ -54,6 +54,7 @@ func TestManifestDeclaresEveryApprovalSlot(t *testing.T) {
 		{approvals.SlotPane, approvals.PaneID},
 		{approvals.SlotPage, approvals.PageID},
 		{service.StatusSlot, service.StatusID},
+		{service.RemovedSlot, service.RemovedID},
 	}
 	for _, w := range want {
 		found := false
@@ -112,8 +113,8 @@ func TestManifestAPIVersionCoversThePageAndHeaderSlots(t *testing.T) {
 	// page needs 16, header-start 17, deep_link 20, then mcp.rewrite 24 and
 	// mcp.serve 26 in upstream's numbering (main itself took 23 for the
 	// suggestions contract).
-	if v < 26 {
-		t.Fatalf("api_version %d, but mcp.serve needs 26", v)
+	if v < 54 {
+		t.Fatalf("api_version %d, but the MCP gateway needs 54", v)
 	}
 	if strings.Contains(manifest(t), "deep_link = true") && v < 20 {
 		t.Fatalf("api_version %d, but deep_link needs 20", v)
@@ -156,13 +157,16 @@ func TestManifestHookSeesEverySession(t *testing.T) {
 	if !strings.Contains(block, `applies_to = "all"`) {
 		t.Fatalf("host sessions must be registered too: %s", block)
 	}
+	if !strings.Contains(block, "gateway = true") {
+		t.Fatalf("the hook must offer itself as AoE's MCP gateway to get plugin-served servers: %s", block)
+	}
 }
 
-func TestManifestOffersHostPassthroughOnByDefault(t *testing.T) {
-	block := setting(t, "host_passthrough")
-	for _, want := range []string{`type = "bool"`, `default = true`} {
-		if !strings.Contains(block, want) {
-			t.Errorf("host_passthrough setting lacks %s", want)
+func TestManifestHasNoServerRulesOrHostPassthrough(t *testing.T) {
+	m := manifest(t)
+	for _, key := range []string{"rules", "host_passthrough"} {
+		if strings.Contains(m, `key = "`+key+`"`) {
+			t.Errorf("every server goes through gatekeeper, yet the manifest still offers %s", key)
 		}
 	}
 }

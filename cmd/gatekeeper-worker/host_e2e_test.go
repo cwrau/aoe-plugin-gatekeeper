@@ -13,7 +13,7 @@ const e2eHostRequest = `{"jsonrpc":"2.0","id":"h-1","method":"mcp.rewrite","para
 	`"session_id":"sess-1","agent":"claude","sandboxed":false,"profile":null,"cwd":"/h/proj",` +
 	`"servers":[{"name":"ha","type":"stdio","command":"uvx","args":["ha-mcp"],"env":{"HA_TOKEN":"` + e2eSecret + `"}}]}}`
 
-func TestEndToEndHostSessionIsRegisteredUnsandboxedAndKeepsItsServers(t *testing.T) {
+func TestEndToEndHostSessionIsRegisteredUnsandboxedAndGoesThroughGatekeeper(t *testing.T) {
 	admin, sock := startFakeAdmin(t)
 	sockJSON, _ := json.Marshal(sock)
 	lines, _, logs, ui := runWorkerUI(t, testkv.New(), []map[string]string{{"admin_socket": string(sockJSON)}}, []string{e2eHostRequest})
@@ -25,7 +25,7 @@ func TestEndToEndHostSessionIsRegisteredUnsandboxedAndKeepsItsServers(t *testing
 	if err := json.Unmarshal([]byte(lines[0]), &reply); err != nil || reply.Error != nil {
 		t.Fatalf("%v (%d bytes)", err, len(lines[0]))
 	}
-	if string(reply.Result) != `{"drop":[],"add":[]}` {
+	if string(reply.Result) != `{"drop":["ha"],"add":[{"name":"ha","serve":{"prefix":false}},{"name":"gatekeeper","serve":{"prefix":false}}]}` {
 		t.Fatalf("result %s", reply.Result)
 	}
 	reqs := admin.snapshot()
@@ -33,7 +33,7 @@ func TestEndToEndHostSessionIsRegisteredUnsandboxedAndKeepsItsServers(t *testing
 	for _, r := range reqs {
 		got = append(got, r.method+" "+r.path)
 	}
-	if strings.Join(got, "|") != "GET /sessions|POST /sessions|DELETE /sessions/01d5e55" {
+	if strings.Join(got, "|") != "GET /sessions|POST /sessions|PUT /sessions/4e55e55/upstreams|DELETE /sessions/01d5e55" {
 		t.Fatalf("admin requests %q", got)
 	}
 	var post map[string]any
@@ -89,7 +89,7 @@ func TestEndToEndADeletedSessionLosesItsRegistration(t *testing.T) {
 	for _, r := range admin.snapshot() {
 		got = append(got, r.method+" "+r.path)
 	}
-	if strings.Join(got, "|") != "GET /sessions|POST /sessions|DELETE /sessions/01d5e55|GET /sessions|DELETE /sessions/01d5e55" {
+	if strings.Join(got, "|") != "GET /sessions|POST /sessions|PUT /sessions/4e55e55/upstreams|DELETE /sessions/01d5e55|GET /sessions|DELETE /sessions/01d5e55" {
 		t.Fatalf("admin requests %q", got)
 	}
 }

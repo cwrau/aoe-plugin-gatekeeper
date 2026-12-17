@@ -33,7 +33,6 @@ type registration struct {
 	names     []string
 	defs      map[string]rewrite.Server
 	expiry    time.Duration
-	putToken  bool
 
 	id         string
 	registered time.Time

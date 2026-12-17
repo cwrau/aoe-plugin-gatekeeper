@@ -79,7 +79,6 @@ func TestApprovalsThroughAoE(t *testing.T) {
 		"admin_socket":         gk.socket,
 		"profile":              "",
 		"session_expiry_hours": 1,
-		"rules":                []any{},
 	}, kv)
 	w.sessions = fmt.Sprintf(`{"sessions":[{"id":%q,"title":"Refactor billing"}]}`, sessionID)
 	h := &host{w: w}
@@ -215,7 +214,7 @@ func TestRealGatekeeperHookIsAgentAgnostic(t *testing.T) {
 	fixture := buildFixture(t, gk.dir)
 	secret := "fx-" + randHex(t, 24)
 	w := startWorker(t, workerBin, map[string]any{
-		"mcp_url": gk.mcpURL, "admin_socket": gk.socket, "profile": "", "session_expiry_hours": 1, "rules": []any{},
+		"mcp_url": gk.mcpURL, "admin_socket": gk.socket, "profile": "", "session_expiry_hours": 1,
 	}, testkv.New())
 
 	wantLabels := map[string]bool{}

@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rules"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/service"
 )
 
@@ -31,7 +30,7 @@ const (
 var settingsTimeout = 4 * time.Second
 
 // settingKeys are all keys loadSettings reads, fetched concurrently.
-var settingKeys = []string{"profile", "session_expiry_hours", "rules", "admin_socket", "mode", "host_passthrough"}
+var settingKeys = []string{"profile", "session_expiry_hours", "admin_socket", "mode"}
 
 const stateDirName = "aoe-plugin-gatekeeper"
 
@@ -43,18 +42,6 @@ func stateDir(getenv func(string) string) string {
 		return filepath.Join(home, ".local", "state", stateDirName)
 	}
 	return ""
-}
-
-func boolValue(vals map[string]json.RawMessage, key string, def bool) (bool, error) {
-	v := vals[key]
-	if v == nil {
-		return def, nil
-	}
-	var b bool
-	if err := json.Unmarshal(v, &b); err != nil {
-		return false, fmt.Errorf("setting %s must be true or false", key)
-	}
-	return b, nil
 }
 
 const (
@@ -214,27 +201,14 @@ func loadSettings(ctx context.Context, call callFunc, getenv func(string) string
 	}
 	s.Expiry = time.Duration(hours * float64(time.Hour))
 
-	if s.HostPassthrough, err = boolValue(vals, "host_passthrough", true); err != nil {
-		return s, "", err
-	}
 	s.StateDir = stateDir(getenv)
-
-	if raw := vals["rules"]; raw != nil {
-		var items []map[string]any
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return s, "", errors.New("setting rules must be a list of objects")
-		}
-		if s.Rules, err = rules.Parse(items); err != nil {
-			return s, "", fmt.Errorf("setting rules: %w", err)
-		}
-	}
 
 	sock, err := adminSocket(vals, getenv, s.Remote)
 	return s, sock, err
 }
 
 // loadAdminSocket reads only the admin_socket setting, so the approvals stream
-// keeps working when an unrelated setting (the hook's rules, say) is invalid.
+// keeps working when an unrelated setting (the session expiry, say) is invalid.
 func loadAdminSocket(ctx context.Context, call callFunc, getenv func(string) string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, settingsTimeout)
 	defer cancel()

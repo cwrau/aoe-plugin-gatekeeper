@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -253,19 +252,95 @@ func secretFree(t *testing.T, label, out string) {
 	}
 }
 
+const e2eCredential = "gw-cred-0123456789"
+
+func e2eGatewayRequest(oauthURL string) string {
+	return `{"jsonrpc":"2.0","id":"h-1","method":"mcp.rewrite","params":{` +
+		`"session_id":"sess-1","agent":"claude","sandboxed":true,"profile":null,"cwd":"/h/proj",` +
+		`"sandbox":{"container_workdir":"/workspace/proj","mounts":[{"host":"/h/proj","container":"/workspace/proj","read_only":false}]},` +
+		`"servers":[` +
+		`{"name":"jobs","type":"http","url":"http://127.0.0.1:8080/mcp/plugins/io.example.jobs/jobs","plugin":"io.example.jobs",` +
+		`"headers":{"Authorization":"Bearer ${AOE_PLUGIN_MCP_CRED_abc}","X-AoE-Session":"sess-1"},` +
+		`"upstream":{"url":"http://127.0.0.1:8080/mcp/plugins/io.example.jobs/jobs","headers":{"Authorization":"Bearer ` + e2eCredential + `","X-AoE-Session":"sess-1"}}},` +
+		`{"name":"wakeup","serve":{"prefix":false},"plugin":"io.example.wakeup"},` +
+		`{"name":"linear","type":"http","url":"` + oauthURL + `"},` +
+		`{"name":"ha","type":"stdio","command":"uvx","args":["ha-mcp"],"env":{"HA_TOKEN":"` + e2eSecret + `"}}]}}`
+}
+
+func TestEndToEndEveryServerGoesThroughGatekeeper(t *testing.T) {
+	admin, sock := startFakeAdmin(t)
+	sockJSON, _ := json.Marshal(sock)
+	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer oauth.Close()
+	lines, _, logs, ui := runWorkerUI(t, testkv.New(), []map[string]string{{"admin_socket": string(sockJSON)}}, []string{e2eGatewayRequest(oauth.URL)})
+	line := lines[0]
+	secretFree(t, "worker log", logs)
+	for label, out := range map[string]string{"reply": line, "worker log": logs, "ui": strings.Join(ui, "\n")} {
+		if strings.Contains(out, e2eCredential) {
+			t.Fatalf("the gateway credential leaked into the %s", label)
+		}
+	}
+	var reply struct {
+		Result *struct {
+			Drop []string `json:"drop"`
+			Add  []struct {
+				Name string `json:"name"`
+			} `json:"add"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(line), &reply); err != nil || reply.Result == nil {
+		t.Fatalf("bad reply (%d bytes): %v", len(line), err)
+	}
+	var added []string
+	for _, a := range reply.Result.Add {
+		added = append(added, a.Name)
+	}
+	if strings.Join(reply.Result.Drop, ",") != "ha,jobs,linear,wakeup" || strings.Join(added, ",") != "ha,jobs,gatekeeper" {
+		t.Fatalf("drop %v add %v", reply.Result.Drop, added)
+	}
+	reqs := admin.snapshot()
+	if len(reqs) < 3 || reqs[2].path != "/sessions/4e55e55/upstreams" {
+		t.Fatalf("admin requests %v", reqs)
+	}
+	var upstreams map[string]struct {
+		Type    string            `json:"type"`
+		URL     string            `json:"url"`
+		Headers map[string]string `json:"headers"`
+	}
+	if err := json.Unmarshal([]byte(reqs[2].body), &upstreams); err != nil {
+		t.Fatal(err)
+	}
+	jobs := upstreams["jobs"]
+	if len(upstreams) != 2 || jobs.Type != "http" || jobs.URL != "http://127.0.0.1:8080/mcp/plugins/io.example.jobs/jobs" || jobs.Headers["Authorization"] != "Bearer "+e2eCredential {
+		t.Fatalf("upstreams body mismatch (%d bytes)", len(reqs[2].body))
+	}
+	if strings.Contains(reqs[2].body, "AOE_PLUGIN_MCP_CRED_") || strings.Contains(reqs[2].body, `"plugin"`) || strings.Contains(reqs[2].body, `"upstream"`) {
+		t.Fatal("the reference or the plugin field reached gatekeeper")
+	}
+	if len(ui) != 1 || !strings.Contains(ui[0], `"slot":"pane"`) || !strings.Contains(ui[0], `"id":"removed"`) ||
+		!strings.Contains(ui[0], "wakeup") || !strings.Contains(ui[0], "linear") || !strings.Contains(ui[0], "OAuth") {
+		t.Fatalf("ui %v", ui)
+	}
+	if !strings.Contains(logs, "wakeup") || !strings.Contains(logs, "linear") {
+		t.Fatalf("removals not logged (%d bytes)", len(logs))
+	}
+}
+
 func TestEndToEndRewrite(t *testing.T) {
 	admin, sock := startFakeAdmin(t)
 	sockJSON, _ := json.Marshal(sock)
 	line, gets, logs := runWorker(t, map[string]string{
 		"admin_socket": string(sockJSON),
-		"rules":        `[{"match":"fs","mode":"passthrough"}]`,
 	}, e2eRequest)
 	if !strings.Contains(logs, "mcp.rewrite") {
 		t.Errorf("worker logged nothing about the call (%d bytes)", len(logs))
 	}
 	secretFree(t, "worker log", logs)
-	if gets != 6 {
-		t.Errorf("config.get calls: %d, want 6", gets)
+	if gets != 4 {
+		t.Errorf("config.get calls: %d, want 4", gets)
 	}
 
 	var reply struct {
@@ -291,10 +366,10 @@ func TestEndToEndRewrite(t *testing.T) {
 	for _, a := range reply.Result.Add {
 		served[a.Name] = a.Serve != nil && a.Serve.Prefix != nil && !*a.Serve.Prefix
 	}
-	if len(served) != 2 || !served["ha"] || !served["gatekeeper"] {
+	if len(served) != 3 || !served["ha"] || !served["fs"] || !served["gatekeeper"] {
 		t.Fatalf("add: %v", served)
 	}
-	if strings.Join(reply.Result.Drop, ",") != "ha" {
+	if strings.Join(reply.Result.Drop, ",") != "fs,ha" {
 		t.Fatalf("drop: %v", reply.Result.Drop)
 	}
 	if strings.Contains(line, e2eSecret) {
@@ -333,7 +408,7 @@ func TestEndToEndRewrite(t *testing.T) {
 	if err := json.Unmarshal([]byte(reqs[2].body), &upstreams); err != nil {
 		t.Fatal(err)
 	}
-	if len(upstreams) != 1 || upstreams["ha"].Command != "uvx" || upstreams["ha"].Env["HA_TOKEN"] != e2eSecret {
+	if len(upstreams) != 2 || upstreams["fs"].Command != "fs-mcp" || upstreams["ha"].Command != "uvx" || upstreams["ha"].Env["HA_TOKEN"] != e2eSecret {
 		names := make([]string, 0, len(upstreams))
 		for n := range upstreams {
 			names = append(names, n)
@@ -369,40 +444,31 @@ func TestEndToEndGatekeeperDownFailsClosed(t *testing.T) {
 }
 
 func TestEndToEndSettingsAreReReadPerCall(t *testing.T) {
-	_, sock := startFakeAdmin(t)
+	admin, sock := startFakeAdmin(t)
 	sockJSON, _ := json.Marshal(sock)
-	first := map[string]string{"admin_socket": string(sockJSON), "rules": `[{"match":"fs","mode":"passthrough"}]`}
-	second := map[string]string{"admin_socket": string(sockJSON), "rules": `[{"match":"ha","mode":"drop"}]`}
-	lines, gets, logs := runWorkerSeq(t, testkv.New(), []map[string]string{first, second}, []string{e2eRequest, strings.Replace(e2eRequest, `"h-1"`, `"h-2"`, 1)})
-	if gets != 12 {
-		t.Errorf("config.get calls: %d, want 12 (6 per call, nothing cached)", gets)
+	first := map[string]string{"admin_socket": string(sockJSON), "profile": `"first"`}
+	second := map[string]string{"admin_socket": string(sockJSON), "profile": `"second"`}
+	_, gets, logs := runWorkerSeq(t, testkv.New(), []map[string]string{first, second}, []string{e2eRequest, strings.Replace(e2eRequest, `"h-1"`, `"h-2"`, 1)})
+	if gets != 8 {
+		t.Errorf("config.get calls: %d, want 8 (4 per call, nothing cached)", gets)
 	}
 	secretFree(t, "worker log", logs)
 
-	names := func(line string) []string {
-		var reply struct {
-			Result *struct {
-				Add []struct {
-					Name string `json:"name"`
-				} `json:"add"`
-			} `json:"result"`
+	var profiles []string
+	for _, r := range admin.snapshot() {
+		if r.method != "POST" {
+			continue
 		}
-		if err := json.Unmarshal([]byte(line), &reply); err != nil || reply.Result == nil {
-			t.Fatalf("bad reply (%d bytes): %v", len(line), err)
+		var post struct {
+			Profile string `json:"profile"`
 		}
-		var out []string
-		for _, a := range reply.Result.Add {
-			out = append(out, a.Name)
+		if err := json.Unmarshal([]byte(r.body), &post); err != nil {
+			t.Fatal(err)
 		}
-		sort.Strings(out)
-		return out
+		profiles = append(profiles, post.Profile)
 	}
-	// First rules: fs passthrough, ha proxied. Second rules: ha dropped, fs proxied.
-	if got := strings.Join(names(lines[0]), ","); got != "gatekeeper,ha" {
-		t.Errorf("first reply adds %s", got)
-	}
-	if got := strings.Join(names(lines[1]), ","); got != "fs,gatekeeper" {
-		t.Errorf("second reply adds %s, want it to follow the new rules", got)
+	if strings.Join(profiles, ",") != "first,second" {
+		t.Errorf("profiles %v, want each call to follow its settings", profiles)
 	}
 }
 

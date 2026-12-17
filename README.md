@@ -1,7 +1,7 @@
 # aoe-plugin-gatekeeper
 
 An Agent of Empires (AoE) plugin that
-routes a sandboxed session's MCP servers through
+routes every session's MCP servers through
 gatekeeper-mcp. Credentials stay on
 the host: the sandbox only holds AoE's own per-server credential for the AoE
 daemon, never a gatekeeper token or an upstream secret, and tool calls follow
@@ -21,7 +21,9 @@ On every launch and resume (`mcp.rewrite` hook) the worker:
 4. revokes the previous session with the same label,
 5. answers with `drop` for every proxied server, plus an entry of the same name
    for each and one for the `gatekeeper` core tools, marked `serve` with
-   `prefix: false`.
+   `prefix: false`. A server gatekeeper cannot take is dropped without a
+   replacement (see [Which servers go through
+   gatekeeper](#which-servers-go-through-gatekeeper)).
 
 AoE turns those entries into servers served through this plugin (`mcp.serve`):
 `prefix: false` keeps the bare server name instead of AoE's default
@@ -53,10 +55,7 @@ two apart.
   folder of its own instead: `$XDG_STATE_HOME/aoe-plugin-gatekeeper/empty/<aoe
   session id>` (falling back to `~/.local/state`), mode `0700`, removed when
   the session ends (see below).
-- While the temporary `host_passthrough` setting is on (the default), a host
-  session keeps its MCP servers exactly as AoE resolved them; the registration
-  only exists for gatekeeper's policy. With it off, a host session's servers go
-  through gatekeeper like a sandbox's.
+- A host session's servers go through gatekeeper like a sandbox's.
 - A host session whose registration fails starts with no MCP servers at all
   (the hook answers `drop: "*"` instead of erroring, because AoE keeps a host
   session's own servers on a hook error). Its row shows a "no MCP servers"
@@ -103,8 +102,9 @@ aoe plugin install /path/to/aoe-plugin-gatekeeper
 
 Grant the `runtime.worker`, `mcp.rewrite` and `mcp.serve` capabilities when
 asked. The worker is built with `go build` (see `aoe-plugin.toml`). It needs an
-AoE with plugin-registered MCP servers (`api_version` 26, including the `serve`
-entries in the `mcp.rewrite` reply).
+AoE with the MCP gateway (`api_version` 54). Pick this plugin as AoE's MCP
+gateway (global setting `mcp.gateway_plugin`), or every server AoE serves is
+removed from every session.
 
 AoE refuses to install from a source tree that contains the reserved
 `.aoe-build` output directory, so install from a clean copy or a fresh clone,
@@ -142,12 +142,11 @@ the AoE plugin API docs.
 | `admin_socket` | empty: `$XDG_RUNTIME_DIR/gatekeeper/admin.sock` (remote mode: `$XDG_RUNTIME_DIR/gatekeeper-remote/admin.sock`) | gatekeeper's admin unix socket on the host. |
 | `profile` | empty (gatekeeper's default) | Policy profile for registered sessions. Refused in remote mode. |
 | `session_expiry_hours` | `720` | Session lifetime, 1 to 720. Sessions are rotated per launch and renewed at 80% of it. |
-| `host_passthrough` | `true` | Temporary. Host sessions keep their MCP servers unchanged; see [Host sessions](#host-sessions). |
-| `rules` | empty | Ordered list of `{match, mode}`, first match wins. |
 
 Settings are re-read on every hook call and every proxied request, so a changed
-rule applies to the next launch. An invalid setting fails the hook; there is no
-fallback.
+setting applies to the next launch. An invalid setting fails the hook; there is
+no fallback. The `rules` and `host_passthrough` settings of earlier versions are
+not read any more.
 
 ## Remote mode
 
@@ -186,29 +185,41 @@ the same machine (`gatekeeper remote serve`, see gatekeeper's README section
   gatekeeper's `session_ttl` for the host; a launch after that registers a new
   one.
 
-## Rules
+## Which servers go through gatekeeper
 
-`match` is a case-sensitive glob on the MCP server name (`*` any characters,
-`?` one). `[`, `\` and the other glob characters are glob syntax too, so a
-literal-looking rule such as `db[1]` or `a\b` can match more (or other) names than
-intended. Modes:
+Every MCP server of every session goes through gatekeeper; nothing is passed
+through unproxied. A server gatekeeper cannot take is removed instead: the
+session does not get it, the worker logs it, and the session's **Removed MCP
+servers** pane lists each one with the reason (cleared once a launch removes
+none). Removed are:
 
-- `proxy` (default for unmatched servers): gatekeeper runs the server on the host.
-- `passthrough`: the sandbox keeps the server exactly as AoE resolved it.
-  **Any secrets in a passthrough server's env or headers DO reach the sandbox.**
-  Use only for path-based servers without secrets (e.g. a filesystem MCP).
-- `drop`: removed from the sandbox.
+- servers AoE serves (other plugins' servers, served entries an earlier hook
+  added, and AoE's own `aoe` server) for which AoE handed this hook no
+  credential. AoE hands them only to the plugin its global `mcp.gateway_plugin`
+  setting picks, and only for a session whose daemon URL passes its plaintext
+  gate. With this plugin picked (it declares `gateway = true`, AoE
+  `api_version` 54), the hook runs after every other hook and each such entry
+  carries an `upstream` (the daemon URL and the session's credential for that
+  server); the worker registers it with gatekeeper as an http upstream and the
+  credential never goes back to AoE or the agent.
+- servers whose name or definition gatekeeper would refuse (name not matching
+  `[a-z0-9][a-z0-9_-]{0,63}`, unknown type, stdio without a command, an http
+  url that is not absolute http(s), invalid header or env names, oversized
+  values). The worker checks this before registering, so one bad server no
+  longer fails the whole launch.
+- http and sse servers that need an OAuth login, which gatekeeper cannot do
+  yet: a server without an `Authorization` header that answers a plain
+  `initialize` (sse: a `GET`) with `401` and a `Bearer` challenge. The worker
+  probes each such server at launch (3 seconds at most, no redirects followed)
+  and remembers the answer for 10 minutes, a failed probe for 1 minute. A
+  server that does not answer in time is kept.
+- in remote mode, every server AoE serves: the remote proxy registers servers
+  by name from the main gatekeeper's catalog, which has no AoE credentials.
 
-Rules match by server NAME ONLY. A project `.mcp.json` server whose name
-matches a passthrough glob goes into the sandbox unproxied with whatever env it
-carries. Over-broad globs such as `*` passthrough are dangerous.
-
-A server another plugin's hook serves through AoE reaches this hook as a hidden
-served entry: just a name and the serving plugin, with the url and credential
-withheld. gatekeeper cannot proxy it, so it is dropped unless a `passthrough`
-rule names it; its calls then go straight to that plugin and skip gatekeeper's
-policy and approval. A served entry that also carries a definition fails the
-hook.
+gatekeeper's policy matches these servers like any other, by `mcp:<server>/<tool>`.
+A plugin's server keeps the name AoE gave it (for example `aoe` or
+`<plugin prefix>__<name>`), so gatekeeper's rules need entries for those names,
+or their calls fall to `mcp_default`.
 
 gatekeeper accepts at most 64 upstream definitions per session (and caps the
 request body size); above that the hook fails.
@@ -376,11 +387,18 @@ same event stream (`snapshot` carries `actions`, then `action` and
 - Known AoE gap: for non-Claude agents, AoE copies their MCP config files into
   the sandbox verbatim, and `.mcp.json` files inside Claude's copied `plugins/`
   directory are copied as they are. The hook does not cover either.
-- Hook order matters: a plugin with a higher `order` than 1000 (or order 1000
-  and a plugin id sorting after `io.cwrau.gatekeeper`) runs after this hook and
-  can add unproxied servers.
+- Hook order: picked as AoE's MCP gateway, this hook runs after every other
+  hook, so no other hook can add an unproxied server after it. Not picked, it
+  runs at `order` 1000, and a plugin with a higher `order` (or order 1000 and a
+  plugin id sorting after `io.cwrau.gatekeeper`) runs after it and can add
+  unproxied servers.
 - The plugin sees MCP secrets: the `mcp.rewrite` grant delivers every server
-  definition, env and header values included, to the worker.
+  definition, env and header values included, to the worker, and as the MCP
+  gateway it also gets the session's credential for each server AoE serves.
+  Those credentials go only to gatekeeper's admin socket, like other secrets,
+  and stop working once the AoE session is trashed, archived or deleted.
+- The OAuth probe sends the server's own headers to its own URL, as the agent
+  would; nothing else leaves the host.
 - Secrets are sent only to gatekeeper's admin socket. They are never logged and
   never returned to the host. Errors name keys and servers, never values, but
   AoE discards a failed hook's error text and only records a rejection, so the
@@ -399,6 +417,8 @@ same event stream (`snapshot` carries `actions`, then `action` and
 - The sandbox's credential opens one served server for one session on the AoE
   daemon and nothing else. The `serve` entries in the hook reply are resolved
   after the last hook, so no `mcp.rewrite` plugin sees their credentials.
+  gatekeeper itself reaches the servers AoE serves over the daemon's host URL
+  with the credential AoE handed the gateway hook.
 - `mcp.serve` is a grant of its own. A worker holding it answers every tool call
   an agent makes through its servers, so it sees the arguments and results.
 - Proxied calls have a 10 minute ceiling (gatekeeper approvals can wait that
@@ -436,9 +456,8 @@ same event stream (`snapshot` carries `actions`, then `action` and
   `Accept: application/json, text/event-stream` and reads either form.
 - The worker sends no `initialize` before `tools/list` and `tools/call`:
   gatekeeper's endpoint is stateless.
-- Gatekeeper sessions are not revoked when an AoE session is deleted (they
-  expire, or are replaced on the next launch of the same session id).
-- OAuth-based MCP servers are out of scope.
+- MCP servers that need an OAuth login are removed until gatekeeper can log in
+  to them.
 
 ## Development
 

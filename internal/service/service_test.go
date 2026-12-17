@@ -15,7 +15,6 @@ import (
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/gkclient"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/pathmap"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rewrite"
-	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rules"
 )
 
 type fakeGK struct {
@@ -133,9 +132,9 @@ func (f *fakeTokens) Delete(_ context.Context, sessionID string) error {
 
 func tokensOf(s *Service) *fakeTokens { return s.tokens.(*fakeTokens) }
 
-func svc(gk Gatekeeper, rs []rules.Rule) *Service {
+func svc(gk Gatekeeper) *Service {
 	return New(gk, newTokens(), func(context.Context) (Settings, error) {
-		return Settings{Profile: "dev", Expiry: 720 * time.Hour, Rules: rs}, nil
+		return Settings{Profile: "dev", Expiry: 720 * time.Hour}, nil
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
@@ -166,7 +165,7 @@ func decodeReq(t *testing.T) rewrite.Request {
 func TestRewriteRegistersSetsThenRevokesOld(t *testing.T) {
 	gk := newFake()
 	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}, {ID: "other", Label: "aoe:s2"}}
-	s := svc(gk, nil)
+	s := svc(gk)
 	tokensOf(s).log = func(c string) { gk.rec(c) }
 	res, err := s.Rewrite(context.Background(), req("s1"))
 	if err != nil {
@@ -206,7 +205,7 @@ func TestRewriteRegistersSetsThenRevokesOld(t *testing.T) {
 func TestTokenStoreFailureRevokesNewAndKeepsOld(t *testing.T) {
 	gk := newFake()
 	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
-	s := svc(gk, nil)
+	s := svc(gk)
 	tokensOf(s).failPut = errors.New("store down")
 	if _, err := s.Rewrite(context.Background(), req("s1")); err == nil {
 		t.Fatal("a session nobody can proxy for must fail the hook")
@@ -221,7 +220,7 @@ func TestSetUpstreamsFailureRevokesNewAndKeepsOld(t *testing.T) {
 	gk := newFake()
 	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
 	gk.failSet = errors.New("rejected")
-	if _, err := svc(gk, nil).Rewrite(context.Background(), req("s1")); err == nil {
+	if _, err := svc(gk).Rewrite(context.Background(), req("s1")); err == nil {
 		t.Fatal("want error")
 	}
 	if strings.Contains(strings.Join(gk.calls, ","), "revoke:old1") {
@@ -236,7 +235,7 @@ func TestRevokeFailureOfOldDoesNotFailTheHook(t *testing.T) {
 	gk := newFake()
 	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
 	gk.failRevoke = errors.New("boom")
-	if _, err := svc(gk, nil).Rewrite(context.Background(), req("s1")); err != nil {
+	if _, err := svc(gk).Rewrite(context.Background(), req("s1")); err != nil {
 		t.Fatalf("hook must succeed: %v", err)
 	}
 }
@@ -244,7 +243,7 @@ func TestRevokeFailureOfOldDoesNotFailTheHook(t *testing.T) {
 func TestListFailureFailsBeforeRegistering(t *testing.T) {
 	gk := newFake()
 	gk.failList = errors.New("down")
-	if _, err := svc(gk, nil).Rewrite(context.Background(), req("s1")); err == nil {
+	if _, err := svc(gk).Rewrite(context.Background(), req("s1")); err == nil {
 		t.Fatal("want error")
 	}
 	for _, c := range gk.calls {
@@ -262,7 +261,7 @@ func TestNoMountsFailsClosedBeforeAnyGatekeeperCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc(gk, nil).Rewrite(context.Background(), b); err == nil {
+	if _, err := svc(gk).Rewrite(context.Background(), b); err == nil {
 		t.Fatal("want error")
 	}
 	if len(gk.calls) != 0 {
@@ -278,32 +277,101 @@ func TestNilSandboxFailsClosedBeforeAnyGatekeeperCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc(gk, nil).Rewrite(context.Background(), b); err == nil {
+	if _, err := svc(gk).Rewrite(context.Background(), b); err == nil {
 		t.Fatal("want error")
 	}
 	if len(gk.calls) != 0 {
 		t.Fatalf("no gatekeeper calls expected: %v", gk.calls)
 	}
 	raw := json.RawMessage(`{"session_id":"s1","sandboxed":true,"sandbox":null,"servers":[]}`)
-	if _, err := svc(gk, nil).Rewrite(context.Background(), raw); err == nil || len(gk.calls) != 0 {
+	if _, err := svc(gk).Rewrite(context.Background(), raw); err == nil || len(gk.calls) != 0 {
 		t.Fatalf("%v %v", err, gk.calls)
 	}
 }
 
-func TestInvalidProxiedNameFailsBeforeAnyGatekeeperCall(t *testing.T) {
+func TestAServerGatekeeperCannotTakeIsRemovedAndShown(t *testing.T) {
 	gk := newFake()
 	r := decodeReq(t)
-	r.Servers[0].Name = "Bad.Name"
+	r.Servers = append(r.Servers, rewrite.Server{Name: "Bad.Name", Command: "c", Env: map[string]string{"K": "SECRET"}})
 	b, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = svc(gk, nil).Rewrite(context.Background(), b)
-	if err == nil || !strings.Contains(err.Error(), "Bad.Name") || strings.Contains(err.Error(), "SECRET") {
-		t.Fatalf("%v", err)
+	s := svc(gk)
+	st := newStatus()
+	s.Status = st
+	var logs strings.Builder
+	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	res, err := s.Rewrite(context.Background(), b)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(gk.calls) != 0 {
-		t.Fatalf("calls %v", gk.calls)
+	if got := asJSON(t, res); got != `{"drop":["Bad.Name","ha"],"add":[{"name":"ha","serve":{"prefix":false}},{"name":"gatekeeper","serve":{"prefix":false}}]}` {
+		t.Fatalf("%s", got)
+	}
+	if _, ok := gk.lastDefs["Bad.Name"]; ok || len(st.removed["s1"]) != 1 || st.removed["s1"][0].Name != "Bad.Name" {
+		t.Fatalf("%v %v", gk.lastDefs, st.removed)
+	}
+	if !strings.Contains(logs.String(), "Bad.Name") || strings.Contains(logs.String(), "SECRET") {
+		t.Fatal(logs.String())
+	}
+}
+
+type fakeProber struct {
+	got   []string
+	oauth map[string]bool
+}
+
+func (f *fakeProber) Probe(_ context.Context, cs []rewrite.Server) map[string]bool {
+	for _, c := range cs {
+		f.got = append(f.got, c.Name)
+	}
+	return f.oauth
+}
+
+func TestServersNeedingAnOAuthLoginAreRemoved(t *testing.T) {
+	gk := newFake()
+	r := decodeReq(t)
+	r.Servers = append(r.Servers,
+		rewrite.Server{Name: "linear", Type: "http", URL: "https://mcp.linear.example/mcp"},
+		rewrite.Server{Name: "keyed", Type: "http", URL: "https://k.example/mcp", Headers: map[string]string{"Authorization": "Bearer k"}})
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := svc(gk)
+	p := &fakeProber{oauth: map[string]bool{"linear": true}}
+	s.OAuth = p
+	res, err := s.Rewrite(context.Background(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(p.got, ",") != "linear" {
+		t.Fatalf("probed %v", p.got)
+	}
+	if got := asJSON(t, res); got != `{"drop":["ha","keyed","linear"],"add":[{"name":"ha","serve":{"prefix":false}},{"name":"keyed","serve":{"prefix":false}},{"name":"gatekeeper","serve":{"prefix":false}}]}` {
+		t.Fatalf("%s", got)
+	}
+}
+
+func TestRemoteModeProbesNothing(t *testing.T) {
+	gk := newFake()
+	r := decodeReq(t)
+	r.Servers = append(r.Servers, rewrite.Server{Name: "linear", Type: "http", URL: "https://mcp.linear.example/mcp"})
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(gk, newTokens(), func(context.Context) (Settings, error) {
+		return Settings{Remote: true, Expiry: time.Hour}, nil
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	p := &fakeProber{}
+	s.OAuth = p
+	if _, err := s.Rewrite(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.got) != 0 {
+		t.Fatalf("%v", p.got)
 	}
 }
 
@@ -315,10 +383,10 @@ func TestMissingIDAndGarbageAreRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc(gk, nil).Rewrite(context.Background(), b); err == nil {
+	if _, err := svc(gk).Rewrite(context.Background(), b); err == nil {
 		t.Fatal("empty session id must be rejected")
 	}
-	if _, err := svc(gk, nil).Rewrite(context.Background(), json.RawMessage(`not json`)); err == nil {
+	if _, err := svc(gk).Rewrite(context.Background(), json.RawMessage(`not json`)); err == nil {
 		t.Fatal("garbage must be rejected")
 	}
 	if len(gk.calls) != 0 {
@@ -326,17 +394,22 @@ func TestMissingIDAndGarbageAreRejected(t *testing.T) {
 	}
 }
 
-func TestPassthroughOnlyStillRegistersForTheCoreEntry(t *testing.T) {
+func TestASessionWithoutUsableServersStillRegistersForTheCoreEntry(t *testing.T) {
 	gk := newFake()
-	rs := []rules.Rule{{Match: "*", Mode: rules.Passthrough}}
-	res, err := svc(gk, rs).Rewrite(context.Background(), req("s1"))
+	r := decodeReq(t)
+	r.Servers = []rewrite.Server{{Name: "jobs", Serve: &rewrite.Serve{}, Plugin: "io.example.jobs"}}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc(gk).Rewrite(context.Background(), b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(strings.Join(gk.calls, ","), "register:aoe:s1") || len(gk.lastDefs) != 0 {
 		t.Fatalf("%v %v", gk.calls, gk.lastDefs)
 	}
-	b, err := json.Marshal(res)
+	b, err = json.Marshal(res)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +420,7 @@ func TestPassthroughOnlyStillRegistersForTheCoreEntry(t *testing.T) {
 
 func TestConcurrentRewritesOfOneSessionAreSerialized(t *testing.T) {
 	gk := newFake()
-	s := svc(gk, nil)
+	s := svc(gk)
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
@@ -428,7 +501,7 @@ func TestInvalidExpiryRejectedBeforeAnyGatekeeperCall(t *testing.T) {
 func TestInvalidSessionIDRejectedBeforeAnyGatekeeperCall(t *testing.T) {
 	for _, id := range []string{strings.Repeat("a", 121), "a\nb", "a:b", "a b"} {
 		gk := newFake()
-		_, err := svc(gk, nil).Rewrite(context.Background(), req(id))
+		_, err := svc(gk).Rewrite(context.Background(), req(id))
 		if err == nil || strings.Contains(err.Error(), id) {
 			t.Fatalf("id %q: %v", id, err)
 		}
@@ -560,7 +633,7 @@ func (b *blockOldRevoke) Revoke(ctx context.Context, id string) error {
 func TestSuccessPathRevokeIsCappedByTotalBudget(t *testing.T) {
 	gk := newFake()
 	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
-	s := svc(&blockOldRevoke{gk}, nil)
+	s := svc(&blockOldRevoke{gk})
 	s.budget, s.total, s.minRevoke = 100*time.Millisecond, 300*time.Millisecond, 20*time.Millisecond
 	res, took, err := rewriteWithin(t, s, 2*time.Second, req("s1"))
 	if err != nil || res == nil {
@@ -575,7 +648,7 @@ func TestSuccessPathSkipsRevokeWhenOutOfTime(t *testing.T) {
 	gk := newFake()
 	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
 	var logs strings.Builder
-	s := svc(gk, nil)
+	s := svc(gk)
 	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	s.total = 0 // nothing left for revokes
 	if _, _, err := rewriteWithin(t, s, 2*time.Second, req("s1")); err != nil {
@@ -593,7 +666,7 @@ func TestFailuresAreLoggedWithReason(t *testing.T) {
 	gk := newFake()
 	gk.failList = errors.New("list boom")
 	var logs strings.Builder
-	s := svc(gk, nil)
+	s := svc(gk)
 	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	if _, err := s.Rewrite(context.Background(), req("sess-9")); err == nil {
 		t.Fatal("want error")
@@ -621,7 +694,7 @@ func TestRevokeFailuresAreLoggedWithCause(t *testing.T) {
 	gk.sessions = []gkclient.Session{{ID: "old1", Label: "aoe:s1"}}
 	gk.failRevoke = errors.New("revoke boom")
 	var logs strings.Builder
-	s := svc(gk, nil)
+	s := svc(gk)
 	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	if _, err := s.Rewrite(context.Background(), req("s1")); err != nil {
 		t.Fatal(err)
@@ -657,7 +730,7 @@ func TestRewriteDoesNotDependOnTheAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		gk := newFake()
-		res, err := svc(gk, nil).Rewrite(context.Background(), b)
+		res, err := svc(gk).Rewrite(context.Background(), b)
 		if err != nil {
 			t.Fatalf("agent %q: %v", agent, err)
 		}

@@ -20,12 +20,21 @@ import (
 )
 
 type fakeStatus struct {
-	mu     sync.Mutex
-	failed map[string]string
-	ok     []string
+	mu      sync.Mutex
+	failed  map[string]string
+	ok      []string
+	removed map[string][]rewrite.Removal
 }
 
-func newStatus() *fakeStatus { return &fakeStatus{failed: map[string]string{}} }
+func newStatus() *fakeStatus {
+	return &fakeStatus{failed: map[string]string{}, removed: map[string][]rewrite.Removal{}}
+}
+
+func (f *fakeStatus) Removed(_ context.Context, sessionID string, list []rewrite.Removal) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removed[sessionID] = list
+}
 
 func (f *fakeStatus) Failed(_ context.Context, sessionID, reason string) {
 	f.mu.Lock()
@@ -69,7 +78,7 @@ func newHostEnv(t *testing.T, gk Gatekeeper) *hostEnv {
 		e.gk = f
 		ts.log = f.rec
 	}
-	e.settings = &Settings{Profile: "dev", Expiry: 100 * time.Hour, HostPassthrough: true, StateDir: e.stateDir}
+	e.settings = &Settings{Profile: "dev", Expiry: 100 * time.Hour, StateDir: e.stateDir}
 	e.s = New(gk, ts, func(context.Context) (Settings, error) { return *e.settings, nil }, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.s.Status = e.status
 	e.s.now = e.clock.now
@@ -97,17 +106,19 @@ func asJSON(t *testing.T, v any) string {
 	return string(b)
 }
 
-func TestAHostSessionRegistersUnsandboxedWithAnIdentityMapAndKeepsItsServers(t *testing.T) {
+const proxiedDocs = `{"drop":["docs"],"add":[{"name":"docs","serve":{"prefix":false}},{"name":"gatekeeper","serve":{"prefix":false}}]}`
+
+func TestAHostSessionRegistersUnsandboxedWithAnIdentityMapAndGoesThroughGatekeeper(t *testing.T) {
 	e := newHostEnv(t, newFake())
 	cwd := t.TempDir()
 	res, err := e.s.Rewrite(context.Background(), hostReq(t, "h1", cwd))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := asJSON(t, res); got != `{"drop":[],"add":[]}` {
-		t.Fatalf("a host session's servers must pass through unchanged in this step: %s", got)
+	if got := asJSON(t, res); got != proxiedDocs {
+		t.Fatalf("%s", got)
 	}
-	if got := strings.Join(e.gk.calls, " "); got != "list register:aoe:h1" {
+	if got := strings.Join(e.gk.calls, " "); got != "list register:aoe:h1 set:new1 put:h1" {
 		t.Fatalf("%s", got)
 	}
 	if e.gk.lastSandboxed {
@@ -116,11 +127,11 @@ func TestAHostSessionRegistersUnsandboxedWithAnIdentityMapAndKeepsItsServers(t *
 	if want := []pathmap.Pair{{Container: cwd, Host: cwd}}; !slices.Equal(e.gk.lastPaths, want) {
 		t.Fatalf("paths %v, want the identity map of the working directory", e.gk.lastPaths)
 	}
-	if e.gk.lastDefs != nil {
-		t.Fatal("no upstreams are registered while host servers pass through")
+	if e.gk.lastDefs["docs"].Headers["Authorization"] != "Bearer SECRET" {
+		t.Fatalf("%v", e.gk.lastDefs)
 	}
-	if len(tokensOf(e.s).tokens) != 0 {
-		t.Fatal("a token nothing proxies for must not take a slot in the token store")
+	if tokensOf(e.s).tokens["h1"] == "" {
+		t.Fatal("a proxied host session needs its token")
 	}
 	if len(e.status.ok) != 1 || e.status.ok[0] != "h1" {
 		t.Fatalf("status %v", e.status.ok)
@@ -168,7 +179,7 @@ func TestARefusedHostDirectoryGetsAnEmptyPerSessionFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := asJSON(t, res); got != `{"drop":[],"add":[]}` {
+	if got := asJSON(t, res); got != proxiedDocs {
 		t.Fatalf("%s", got)
 	}
 	empty := filepath.Join(e.stateDir, "empty", "h1")
@@ -261,21 +272,6 @@ func TestRemoteModeLeavesHostSessionsAlone(t *testing.T) {
 	}
 }
 
-func TestHostSessionsGoThroughGatekeeperWhenPassthroughIsOff(t *testing.T) {
-	e := newHostEnv(t, newFake())
-	e.settings.HostPassthrough = false
-	res, err := e.s.Rewrite(context.Background(), hostReq(t, "h1", t.TempDir()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := asJSON(t, res); got != `{"drop":["docs"],"add":[{"name":"docs","serve":{"prefix":false}},{"name":"gatekeeper","serve":{"prefix":false}}]}` {
-		t.Fatalf("%s", got)
-	}
-	if tokensOf(e.s).tokens["h1"] == "" || e.gk.lastDefs["docs"].URL == "" {
-		t.Fatal("a proxied host session needs its token and upstreams")
-	}
-}
-
 func TestDotSessionIDsAreRejected(t *testing.T) {
 	for _, id := range []string{".", ".."} {
 		e := newHostEnv(t, newFake())
@@ -335,7 +331,7 @@ func TestRenewalReRegistersAtEightyPercentSwapsTheTokenThenRevokesTheOld(t *test
 	}
 }
 
-func TestRenewalOfAHostSessionKeepsItUnsandboxedWithoutAToken(t *testing.T) {
+func TestRenewalOfAHostSessionKeepsItUnsandboxed(t *testing.T) {
 	e := newHostEnv(t, newFake())
 	cwd := t.TempDir()
 	if _, err := e.s.Rewrite(context.Background(), hostReq(t, "h1", cwd)); err != nil {
@@ -344,10 +340,10 @@ func TestRenewalOfAHostSessionKeepsItUnsandboxedWithoutAToken(t *testing.T) {
 	e.gk.calls = nil
 	e.clock.add(80 * time.Hour)
 	e.s.Renew(context.Background())
-	if got := strings.Join(e.gk.calls, " "); got != "register:aoe:h1 revoke:new1" {
+	if got := strings.Join(e.gk.calls, " "); got != "register:aoe:h1 set:new2 put:h1 revoke:new1" {
 		t.Fatalf("%s", got)
 	}
-	if e.gk.lastSandboxed || !slices.Equal(e.gk.lastPaths, []pathmap.Pair{{Container: cwd, Host: cwd}}) || len(tokensOf(e.s).tokens) != 0 {
+	if e.gk.lastSandboxed || !slices.Equal(e.gk.lastPaths, []pathmap.Pair{{Container: cwd, Host: cwd}}) || tokensOf(e.s).tokens["h1"] != "tok-new2" {
 		t.Fatal("renewal changed the host registration")
 	}
 }
@@ -479,7 +475,7 @@ func TestSweepRemovesEmptyFoldersAndRenewalsOfEndedSessionsOnly(t *testing.T) {
 	gk.calls = nil
 	e.clock.add(80 * time.Hour)
 	e.s.Renew(context.Background())
-	if got := strings.Join(gk.calls, " "); got != "register:aoe:live revoke:new2" {
+	if got := strings.Join(gk.calls, " "); got != "register:aoe:live set:new3 put:live revoke:new2" {
 		t.Fatalf("only the live session may renew: %s", got)
 	}
 }

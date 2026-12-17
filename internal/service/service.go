@@ -15,7 +15,6 @@ import (
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/gkclient"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/pathmap"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rewrite"
-	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rules"
 )
 
 // cleanupTimeout bounds the revoke of an unused NEW session after SetUpstreams
@@ -72,20 +71,25 @@ type TokenStore interface {
 	Delete(ctx context.Context, sessionID string) error
 }
 
-// Status shows on a host session's row why it started without servers.
+// Status shows on a host session's row why it started without servers, and
+// on every session which servers it does not get.
 type Status interface {
 	Failed(ctx context.Context, sessionID, reason string)
 	Registered(ctx context.Context, sessionID string)
+	Removed(ctx context.Context, sessionID string, removed []rewrite.Removal)
+}
+
+// Prober finds the servers among candidates that need an OAuth login.
+type Prober interface {
+	Probe(ctx context.Context, candidates []rewrite.Server) map[string]bool
 }
 
 // Settings are the per-call plugin settings.
 type Settings struct {
-	Profile         string
-	Remote          bool
-	Expiry          time.Duration
-	Rules           []rules.Rule
-	HostPassthrough bool
-	StateDir        string
+	Profile  string
+	Remote   bool
+	Expiry   time.Duration
+	StateDir string
 }
 
 // Service implements the mcp.rewrite hook.
@@ -100,6 +104,7 @@ type Service struct {
 	now       func() time.Time
 
 	Status Status
+	OAuth  Prober
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -221,15 +226,14 @@ func (s *Service) register(ctx context.Context, start time.Time, req rewrite.Req
 		gk: gk, session: req.SessionID, label: label(req.SessionID), profile: cfg.Profile,
 		sandboxed: req.Sandboxed, expiry: cfg.Expiry,
 	}
-	res := unchanged()
-	var plan rewrite.Plan
-	if req.Sandboxed || !cfg.HostPassthrough {
-		if plan, err = rewrite.MakePlan(req, cfg.Rules); err != nil {
-			return nil, nil, err
+	opts := rewrite.Options{Remote: cfg.Remote}
+	if !cfg.Remote && s.OAuth != nil {
+		if c := rewrite.OAuthCandidates(req); len(c) > 0 {
+			opts.OAuth = s.OAuth.Probe(ctx, c)
 		}
-		r.names, r.defs, r.putToken = plan.Proxied, plan.Upstreams, true
-		res = plan.Response()
 	}
+	plan := rewrite.MakePlan(req, opts)
+	r.names, r.defs = plan.Proxied, plan.Upstreams
 	if req.Sandboxed {
 		var mounts []pathmap.Mount
 		if req.Sandbox != nil {
@@ -265,8 +269,15 @@ func (s *Service) register(ctx context.Context, start time.Time, req rewrite.Req
 		return nil, nil, err
 	}
 	s.revokeOld(ctx, r.gk, old, start.Add(s.total))
-	s.logger.Info("mcp.rewrite", "aoe_session", req.SessionID, "sandboxed", req.Sandboxed, "proxied", plan.Proxied, "dropped", plan.Dropped)
-	return r, res, nil
+	removed := make([]string, 0, len(plan.Removed))
+	for _, rm := range plan.Removed {
+		removed = append(removed, rm.Name+": "+rm.Reason)
+	}
+	s.logger.Info("mcp.rewrite", "aoe_session", req.SessionID, "sandboxed", req.Sandboxed, "proxied", plan.Proxied, "dropped", plan.Dropped, "removed", removed)
+	if s.Status != nil {
+		s.Status.Removed(ctx, req.SessionID, plan.Removed)
+	}
+	return r, plan.Response(), nil
 }
 
 func (s *Service) create(ctx context.Context, r *registration) error {
@@ -292,11 +303,9 @@ func (s *Service) create(ctx context.Context, r *registration) error {
 	now := s.now()
 	// The token goes into the store before the old session is revoked. A
 	// session nobody can proxy for is useless, so a store failure fails.
-	if r.putToken {
-		if err := s.tokens.Put(ctx, r.session, token, now.Add(r.expiry)); err != nil {
-			s.revokeUnused(ctx, r.gk, id)
-			return fmt.Errorf("store gatekeeper token: %w", err)
-		}
+	if err := s.tokens.Put(ctx, r.session, token, now.Add(r.expiry)); err != nil {
+		s.revokeUnused(ctx, r.gk, id)
+		return fmt.Errorf("store gatekeeper token: %w", err)
 	}
 	r.id, r.registered, r.expires = id, now, now.Add(r.expiry)
 	r.due, r.retry = now.Add(r.expiry*renewAt/100), 0

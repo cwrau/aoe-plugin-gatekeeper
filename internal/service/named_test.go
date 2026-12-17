@@ -28,7 +28,7 @@ func (n *namedGK) RegisterNamed(ctx context.Context, label, profile string, path
 func TestANamedRegistrarCreatesTheSessionOnceWithTheNames(t *testing.T) {
 	gk := &namedGK{fakeGK: newFake()}
 	gk.sessions = append(gk.sessions, gkSession("old1", "aoe:s1"))
-	s := svc(gk, nil)
+	s := svc(gk)
 	if _, err := s.Rewrite(context.Background(), req("s1")); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestANamedRegistrarCreatesTheSessionOnceWithTheNames(t *testing.T) {
 func TestANamedRegistrarFailureKeepsTheOldSession(t *testing.T) {
 	gk := &namedGK{fakeGK: newFake(), failReg: errors.New("unknown upstream")}
 	gk.sessions = append(gk.sessions, gkSession("old1", "aoe:s1"))
-	s := svc(gk, nil)
+	s := svc(gk)
 	if _, err := s.Rewrite(context.Background(), req("s1")); err == nil || !strings.Contains(err.Error(), "register gatekeeper session") {
 		t.Fatalf("%v", err)
 	}

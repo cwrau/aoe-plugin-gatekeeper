@@ -1,13 +1,14 @@
 id = "io.cwrau.gatekeeper"
 name = "Gatekeeper"
 version = "0.1.0"
-api_version = 26
+api_version = 54
 # api_version is the effective gate: AoE rejects manifests newer than the host
 # supports. aoe_version is enforced at install and update too, but its lower
-# bound is looser than what api_version 26 already requires (mcp.serve needs
-# 26, mcp.rewrite 24, deep_link 20, the header chip 17, the page 16).
+# bound is looser than what api_version 54 already requires (the MCP gateway
+# needs 54, mcp.serve 26, mcp.rewrite 24, deep_link 20, the header chip 17,
+# the page 16).
 aoe_version = ">=1.11.0, <2.0.0"
-description = "Routes a sandboxed session's MCP servers through gatekeeper-mcp so credentials stay on the host and tool calls follow its approval policy."
+description = "Routes every session's MCP servers through gatekeeper-mcp so credentials stay on the host and tool calls follow its approval policy."
 
 # runtime.worker - required for any worker plugin.
 # mcp.rewrite    - serves the hook. The worker receives every session's
@@ -90,6 +91,12 @@ id = "registration"
 slot = "pane"
 id = "approvals"
 
+# pane: the MCP servers a session did not get because gatekeeper cannot take
+# them yet, each with the reason. Cleared once a launch removes none.
+[[ui]]
+slot = "pane"
+id = "removed"
+
 # page: every waiting call with its full arguments, plus recent decisions. One
 # self-contained file, since the host sandboxes the page and blocks any other
 # load. deep_link lets a toast or an older phone link open it on one approval
@@ -104,13 +111,15 @@ icon = "shield-check"
 entry = "pages/approvals.html"
 deep_link = true
 
-# Every session, sandboxed or not, is registered with gatekeeper; a host
-# session keeps its servers while host_passthrough is on.
+# Every session, sandboxed or not, is registered with gatekeeper and every MCP
+# server goes through it. gateway: while AoE's mcp.gateway_plugin setting picks
+# this plugin, the hook runs last and gets the credential of each server AoE
+# serves (plugin servers and aoe's own), so gatekeeper can proxy those too.
 [hooks.mcp_rewrite]
 applies_to = "all"
 timeout_ms = 10000
-# Runs after any plugin that injects servers, so their servers get proxied too.
 order = 1000
+gateway = true
 
 [[settings]]
 key = "mode"
@@ -149,33 +158,3 @@ type = "integer"
 min = 1
 max = 720
 default = 720
-
-[[settings]]
-key = "host_passthrough"
-label = "Host sessions keep their servers"
-description = "Temporary. On: a session without a sandbox is registered with gatekeeper (sandboxed false, its working directory as its only folder) but keeps its MCP servers as AoE resolved them. Off: its servers go through gatekeeper like a sandbox's. Either way a host session whose registration fails starts with no MCP servers. Has no effect in remote mode, where host sessions are left alone."
-type = "bool"
-default = true
-
-[[settings]]
-key = "rules"
-label = "Server rules"
-description = "Ordered, first match wins. proxy (default for servers matching no rule): gatekeeper runs the server on the host. passthrough: the sandbox keeps the server as AoE resolved it (use only for path-based servers without secrets, such as a filesystem MCP). drop: removed from the sandbox."
-type = "object_list"
-min_items = 0
-max_items = 50
-
-[[settings.fields]]
-key = "match"
-label = "Server name glob"
-description = "Case-sensitive glob on the MCP server name. * matches any characters, ? one."
-type = "string"
-required = true
-
-[[settings.fields]]
-key = "mode"
-label = "Mode"
-description = "proxy, passthrough or drop"
-type = "select"
-required = true
-options = ["proxy", "passthrough", "drop"]

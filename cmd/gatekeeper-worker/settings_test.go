@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rules"
 )
 
 func fakeCall(values map[string]string, fail map[string]bool) func(context.Context, string, any) (json.RawMessage, error) {
@@ -32,7 +30,7 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Expiry != 720*time.Hour || s.Profile != "" || len(s.Rules) != 0 {
+	if s.Expiry != 720*time.Hour || s.Profile != "" {
 		t.Fatalf("%+v", s)
 	}
 	if sock != "/run/user/1000/gatekeeper/admin.sock" {
@@ -40,18 +38,11 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	}
 }
 
-func TestHostPassthroughDefaultsOnAndCanBeTurnedOff(t *testing.T) {
+func TestLeftoverRulesAndHostPassthroughSettingsAreNotRead(t *testing.T) {
 	e := env(map[string]string{"XDG_RUNTIME_DIR": "/r"})
-	s, _, err := loadSettings(context.Background(), fakeCall(nil, nil), e)
-	if err != nil || !s.HostPassthrough {
-		t.Fatalf("%+v %v", s, err)
-	}
-	s, _, err = loadSettings(context.Background(), fakeCall(map[string]string{"host_passthrough": `false`}, nil), e)
-	if err != nil || s.HostPassthrough {
-		t.Fatalf("%+v %v", s, err)
-	}
-	if _, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"host_passthrough": `"no"`}, nil), e); err == nil || !strings.Contains(err.Error(), "host_passthrough") {
-		t.Fatalf("%v", err)
+	call := fakeCall(map[string]string{"rules": `[{"match":"x","mode":"nope"}]`, "host_passthrough": `"no"`}, map[string]bool{"rules": true, "host_passthrough": true})
+	if _, _, err := loadSettings(context.Background(), call, e); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -79,16 +70,12 @@ func TestLoadSettingsValues(t *testing.T) {
 		"profile":              `"strict"`,
 		"session_expiry_hours": `24`,
 		"admin_socket":         `"/tmp/a.sock"`,
-		"rules":                `[{"_id":"1","match":"fs","mode":"passthrough"},{"match":"*","mode":"proxy"}]`,
 	}, nil), env(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.Profile != "strict" || s.Expiry != 24*time.Hour || sock != "/tmp/a.sock" {
 		t.Fatalf("%+v %s", s, sock)
-	}
-	if len(s.Rules) != 2 || s.Rules[0] != (rules.Rule{Match: "fs", Mode: rules.Passthrough}) {
-		t.Fatalf("%+v", s.Rules)
 	}
 }
 
@@ -98,9 +85,7 @@ func TestLoadSettingsErrors(t *testing.T) {
 		call func(context.Context, string, any) (json.RawMessage, error)
 		env  func(string) string
 	}{
-		"host error":      {fakeCall(nil, map[string]bool{"rules": true}), good},
-		"bad rules":       {fakeCall(map[string]string{"rules": `[{"match":"x","mode":"nope"}]`}, nil), good},
-		"rules not list":  {fakeCall(map[string]string{"rules": `"x"`}, nil), good},
+		"host error":      {fakeCall(nil, map[string]bool{"profile": true}), good},
 		"expiry zero":     {fakeCall(map[string]string{"session_expiry_hours": `0`}, nil), good},
 		"expiry negative": {fakeCall(map[string]string{"session_expiry_hours": `-3`}, nil), good},
 		"expiry huge":     {fakeCall(map[string]string{"session_expiry_hours": `721`}, nil), good},
@@ -118,8 +103,7 @@ func TestLoadSettingsErrorsDoNotEchoValues(t *testing.T) {
 	good := env(map[string]string{"XDG_RUNTIME_DIR": "/r"})
 	for _, vals := range []map[string]string{
 		{"session_expiry_hours": `"hunter2"`},
-		{"rules": `[{"match":"hunter2","mode":"nope"}]`},
-		{"rules": `"hunter2"`},
+		{"profile": `["hunter2"]`},
 	} {
 		_, _, err := loadSettings(context.Background(), fakeCall(vals, nil), good)
 		if err == nil || strings.Contains(err.Error(), "hunter2") {

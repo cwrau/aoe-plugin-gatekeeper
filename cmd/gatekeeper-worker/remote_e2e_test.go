@@ -23,7 +23,6 @@ func TestRemoteModeSendsOnlyUpstreamNamesToTheProxy(t *testing.T) {
 	line, _, logs := runWorker(t, map[string]string{
 		"mode":         `"remote"`,
 		"admin_socket": string(sockJSON),
-		"rules":        `[{"match":"fs","mode":"passthrough"}]`,
 	}, e2eRequest)
 	secretFree(t, "worker log", logs)
 
@@ -38,8 +37,8 @@ func TestRemoteModeSendsOnlyUpstreamNamesToTheProxy(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &reply); err != nil || reply.Result == nil {
 		t.Fatalf("bad reply (%d bytes): %v", len(line), err)
 	}
-	if len(reply.Result.Add) != 2 || strings.Join(reply.Result.Drop, ",") != "ha" {
-		t.Fatalf("the agent still gets the proxied server and the core entry: %+v", reply.Result)
+	if len(reply.Result.Add) != 3 || strings.Join(reply.Result.Drop, ",") != "fs,ha" {
+		t.Fatalf("the agent still gets the proxied servers and the core entry: %+v", reply.Result)
 	}
 
 	reqs := admin.snapshot()
@@ -61,7 +60,7 @@ func TestRemoteModeSendsOnlyUpstreamNamesToTheProxy(t *testing.T) {
 	if _, has := post["profile"]; has || post["label"] != "aoe:sess-1" {
 		t.Fatalf("%v", post)
 	}
-	if ups, _ := json.Marshal(post["upstreams"]); string(ups) != `["ha"]` {
+	if ups, _ := json.Marshal(post["upstreams"]); string(ups) != `["fs","ha"]` {
 		t.Fatalf("upstreams %s", ups)
 	}
 }
