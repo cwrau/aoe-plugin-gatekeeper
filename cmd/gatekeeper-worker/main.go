@@ -71,6 +71,9 @@ func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) (
 	sessions := newService(conn, store, getenv, logger)
 	sessions.Status = service.NewRowStatus(conn.Call, logger)
 	conn.Handle("mcp.rewrite", sessions.Rewrite)
+	conn.OnNotify("session.lifecycle.changed", func(params json.RawMessage) {
+		sessions.Lifecycle(context.Background(), params)
+	})
 	conn.Handle("mcp.servers.list", listServers)
 	proxy.New(store, func(ctx context.Context) (string, error) { return loadMCPURL(ctx, conn.Call) }).Register(conn)
 
@@ -112,12 +115,12 @@ func runRenewal(ctx context.Context, sessions *service.Service, call callFunc) {
 		}
 		sessions.Renew(ctx)
 		if i%sweepEvery == 0 {
-			sessions.Sweep(ctx, func(ctx context.Context) (map[string]bool, error) { return liveSessions(ctx, call) })
+			sessions.Sweep(ctx, func(ctx context.Context) (service.Listing, error) { return liveSessions(ctx, call) })
 		}
 	}
 }
 
-func liveSessions(ctx context.Context, call callFunc) (map[string]bool, error) {
+func liveSessions(ctx context.Context, call callFunc) (service.Listing, error) {
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
 	raw, err := call(ctx, "sessions.list", map[string]any{})
@@ -126,16 +129,17 @@ func liveSessions(ctx context.Context, call callFunc) (map[string]bool, error) {
 	}
 	var res struct {
 		Sessions []struct {
-			ID string `json:"id"`
+			ID      string `json:"id"`
+			Trashed bool   `json:"trashed"`
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, errors.New("malformed sessions.list reply")
 	}
-	out := make(map[string]bool, len(res.Sessions))
+	out := make(service.Listing, len(res.Sessions))
 	for _, s := range res.Sessions {
 		if s.ID != "" {
-			out[s.ID] = true
+			out[s.ID] = service.Listed{Trashed: s.Trashed}
 		}
 	}
 	return out, nil

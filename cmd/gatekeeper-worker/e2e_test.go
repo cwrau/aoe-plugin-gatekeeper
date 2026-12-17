@@ -121,6 +121,13 @@ func runWorkerSeq(t *testing.T, kv *testkv.KV, valueSets []map[string]string, re
 // returns them.
 func runWorkerUI(t *testing.T, kv *testkv.KV, valueSets []map[string]string, requests []string) ([]string, int, string, []string) {
 	t.Helper()
+	return runWorkerUntil(t, kv, valueSets, requests, nil)
+}
+
+// runWorkerUntil is runWorkerUI that keeps the host connected until settled
+// reports true, for work a notification starts.
+func runWorkerUntil(t *testing.T, kv *testkv.KV, valueSets []map[string]string, requests []string, settled func() bool) ([]string, int, string, []string) {
+	t.Helper()
 	var uiMu sync.Mutex
 	var uiCalls []string
 	workerOutR, workerOutW := io.Pipe() // worker stdout -> host
@@ -187,11 +194,28 @@ func runWorkerUI(t *testing.T, kv *testkv.KV, valueSets []map[string]string, req
 		if _, err := io.WriteString(hostOutW, request+"\n"); err != nil {
 			t.Fatal(err)
 		}
+		var probe struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal([]byte(request), &probe) == nil && len(probe.ID) == 0 {
+			lines = append(lines, "")
+			continue
+		}
 		select {
 		case line := <-replies:
 			lines = append(lines, line)
 		case <-time.After(10 * time.Second):
 			t.Fatalf("no reply from worker to request %d", i)
+		}
+	}
+	if settled != nil {
+		deadline := time.Now().Add(10 * time.Second)
+		for !settled() {
+			if time.Now().After(deadline) {
+				t.Error("the worker never settled")
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 	_ = hostOutW.Close()

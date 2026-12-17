@@ -16,8 +16,8 @@ func TestLiveSessionsReadsTheIDsAoEListsAndFailsOnAnythingElse(t *testing.T) {
 			return json.RawMessage(raw), err
 		}
 	}
-	got, err := liveSessions(context.Background(), reply(`{"sessions":[{"id":"a","title":"x"},{"id":""},{"id":"b"}]}`, nil))
-	if err != nil || len(got) != 2 || !got["a"] || !got["b"] {
+	got, err := liveSessions(context.Background(), reply(`{"sessions":[{"id":"a","title":"x","trashed":false},{"id":""},{"id":"b","trashed":true}]}`, nil))
+	if err != nil || len(got) != 2 || got["a"].Trashed || !got["b"].Trashed {
 		t.Fatalf("%v %v", got, err)
 	}
 	if _, err := liveSessions(context.Background(), reply(`[]`, nil)); err == nil {

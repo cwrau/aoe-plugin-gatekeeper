@@ -69,6 +69,7 @@ type NamedRegistrar interface {
 // proxy, which runs long after this hook has returned.
 type TokenStore interface {
 	Put(ctx context.Context, sessionID, token string, expires time.Time) error
+	Delete(ctx context.Context, sessionID string) error
 }
 
 // Status shows on a host session's row why it started without servers.
@@ -103,8 +104,10 @@ type Service struct {
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
 
-	regMu sync.Mutex
-	regs  map[string]*registration
+	regMu   sync.Mutex
+	regs    map[string]*registration
+	seen    map[string]bool
+	pending map[string]bool
 }
 
 // New builds a Service around a fixed Gatekeeper.
@@ -118,7 +121,7 @@ func New(gk Gatekeeper, tokens TokenStore, settings func(context.Context) (Setti
 // NewWithSetup builds a Service whose settings and Gatekeeper come from one
 // per-call setup function, so settings are loaded exactly once per Rewrite.
 func NewWithSetup(tokens TokenStore, setup func(context.Context) (Settings, Gatekeeper, error), logger *slog.Logger) *Service {
-	return &Service{setup: setup, tokens: tokens, logger: logger, budget: rewriteBudget, total: totalBudget, cleanup: cleanupTimeout, minRevoke: minRevokeBudget, now: time.Now, locks: map[string]*sync.Mutex{}, regs: map[string]*registration{}}
+	return &Service{setup: setup, tokens: tokens, logger: logger, budget: rewriteBudget, total: totalBudget, cleanup: cleanupTimeout, minRevoke: minRevokeBudget, now: time.Now, locks: map[string]*sync.Mutex{}, regs: map[string]*registration{}, seen: map[string]bool{}, pending: map[string]bool{}}
 }
 
 func (s *Service) lockFor(id string) *sync.Mutex {
