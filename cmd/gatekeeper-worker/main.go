@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"time"
@@ -65,9 +66,11 @@ func runApprovals(ctx context.Context, svc *approvals.Service, call callFunc, lo
 //
 // It returns the approvals service, which the caller starts with Run: it
 // follows gatekeeper's event stream and keeps the UI in step.
-func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) *approvals.Service {
+func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) (*approvals.Service, *service.Service) {
 	store := tokens.New(conn.Call)
-	conn.Handle("mcp.rewrite", newService(conn, store, getenv, logger).Rewrite)
+	sessions := newService(conn, store, getenv, logger)
+	sessions.Status = service.NewRowStatus(conn.Call, logger)
+	conn.Handle("mcp.rewrite", sessions.Rewrite)
 	conn.Handle("mcp.servers.list", listServers)
 	proxy.New(store, func(ctx context.Context) (string, error) { return loadMCPURL(ctx, conn.Call) }).Register(conn)
 
@@ -88,10 +91,55 @@ func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) *
 		defer cancel()
 		svc.OpenAction(ctx, params)
 	})
-	return svc
+	return svc, sessions
 }
 
-const openTimeout = 5 * time.Second
+const (
+	openTimeout   = 5 * time.Second
+	renewInterval = time.Minute
+	sweepEvery    = 10
+	listTimeout   = 5 * time.Second
+)
+
+func runRenewal(ctx context.Context, sessions *service.Service, call callFunc) {
+	t := time.NewTicker(renewInterval)
+	defer t.Stop()
+	for i := 0; ; i++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		sessions.Renew(ctx)
+		if i%sweepEvery == 0 {
+			sessions.Sweep(ctx, func(ctx context.Context) (map[string]bool, error) { return liveSessions(ctx, call) })
+		}
+	}
+}
+
+func liveSessions(ctx context.Context, call callFunc) (map[string]bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
+	raw, err := call(ctx, "sessions.list", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var res struct {
+		Sessions []struct {
+			ID string `json:"id"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, errors.New("malformed sessions.list reply")
+	}
+	out := make(map[string]bool, len(res.Sessions))
+	for _, s := range res.Sessions {
+		if s.ID != "" {
+			out[s.ID] = true
+		}
+	}
+	return out, nil
+}
 
 func main() {
 	// stdout carries JSON-RPC lines only; everything else goes to stderr.
@@ -101,7 +149,9 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	conn := jsonrpc.NewConn(os.Stdout)
-	go runApprovals(ctx, wire(conn, os.Getenv, logger), conn.Call, logger)
+	approvalsSvc, sessions := wire(conn, os.Getenv, logger)
+	go runApprovals(ctx, approvalsSvc, conn.Call, logger)
+	go runRenewal(ctx, sessions, conn.Call)
 
 	err := conn.Serve(ctx, os.Stdin)
 	if err != nil {

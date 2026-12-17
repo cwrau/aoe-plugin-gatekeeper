@@ -38,6 +38,44 @@ If the hook errors, AoE forwards zero servers for that sandboxed session (see
 "Security model and limits"). A failed revoke of the previous gatekeeper session
 is only logged; the hook still succeeds.
 
+## Host sessions
+
+The hook runs for every session (`applies_to = "all"`), not only sandboxed
+ones. Each registration tells gatekeeper whether the session is sandboxed
+(`sandboxed`, taken from AoE's own sandbox flag in the hook request, never from
+anything the session or a server sends), so gatekeeper's policy can tell the
+two apart.
+
+- A host session (no sandbox) is registered with its working directory as its
+  only folder, mapped to itself. When gatekeeper refuses that folder (the
+  filesystem root, a folder holding gatekeeper's own state, one that does not
+  exist) or the session has no absolute working directory, it gets an empty
+  folder of its own instead: `$XDG_STATE_HOME/aoe-plugin-gatekeeper/empty/<aoe
+  session id>` (falling back to `~/.local/state`), mode `0700`, removed once
+  AoE no longer lists the session.
+- While the temporary `host_passthrough` setting is on (the default), a host
+  session keeps its MCP servers exactly as AoE resolved them; the registration
+  only exists for gatekeeper's policy. With it off, a host session's servers go
+  through gatekeeper like a sandbox's.
+- A host session whose registration fails starts with no MCP servers at all
+  (the hook answers `drop: "*"` instead of erroring, because AoE keeps a host
+  session's own servers on a hook error). Its row shows a "no MCP servers"
+  badge with the reason until a later launch registers it.
+- In remote mode host sessions are left alone: no registration, servers
+  unchanged.
+
+Every registration, sandboxed or not, is renewed quietly at 80% of its lifetime:
+the worker registers a new gatekeeper session with the same label, `sandboxed`
+flag, folders and upstreams, swaps the stored token, then revokes the old
+session. A failed renewal keeps the old session and retries with a growing
+backoff (1 to 30 minutes) until it expires. The renewal records live in the
+worker's memory only (they hold the upstream definitions), so a restarted
+worker renews nothing until each session's next launch.
+
+Each session runs its own copy of every stdio upstream in gatekeeper. The
+per-session process cost was sized for http servers only: whoever adds stdio
+servers must raise gatekeeper's `max_processes` themselves.
+
 ## Install
 
 ```sh
@@ -84,7 +122,8 @@ the AoE plugin API docs.
 | `mcp_url` | empty: `http://127.0.0.1:8787` (remote mode: `http://127.0.0.1:8790`) | How the worker, on the host, reaches gatekeeper's MCP listener. http(s) only, no credentials, query or fragment. |
 | `admin_socket` | empty: `$XDG_RUNTIME_DIR/gatekeeper/admin.sock` (remote mode: `$XDG_RUNTIME_DIR/gatekeeper-remote/admin.sock`) | gatekeeper's admin unix socket on the host. |
 | `profile` | empty (gatekeeper's default) | Policy profile for registered sessions. Refused in remote mode. |
-| `session_expiry_hours` | `720` | Session lifetime, 1 to 720. A backstop; sessions are rotated per launch. |
+| `session_expiry_hours` | `720` | Session lifetime, 1 to 720. Sessions are rotated per launch and renewed at 80% of it. |
+| `host_passthrough` | `true` | Temporary. Host sessions keep their MCP servers unchanged; see [Host sessions](#host-sessions). |
 | `rules` | empty | Ordered list of `{match, mode}`, first match wins. |
 
 Settings are re-read on every hook call and every proxied request, so a changed
@@ -328,8 +367,11 @@ same event stream (`snapshot` carries `actions`, then `action` and
   AoE discards a failed hook's error text and only records a rejection, so the
   reason is in the worker's log: stderr, which AoE writes to a per-worker file
   under `<app_dir>/plugin-workers/` (AoE's app data directory).
-- Sessions are rotated on every launch; the configured session expiry (default
-  720 h) is only a backstop.
+- Sessions are rotated on every launch and renewed at 80% of the configured
+  session expiry (default 720 h) while the worker runs.
+- A host session's hook failure is not fail-open: it starts with no MCP
+  servers. While the plugin is inactive, host sessions keep their servers as
+  before the plugin existed.
 - The sandbox never holds a gatekeeper token. The worker keeps each session's
   token in memory and in the plugin's host-backed storage (one key, capped at
   256 sessions, expired entries pruned), so a restarted worker keeps serving
@@ -353,8 +395,9 @@ same event stream (`snapshot` carries `actions`, then `action` and
 - The path map comes from the hook's `sandbox.mounts`, which AoE builds the same
   way as the container mounts (needs an AoE with plugin-registered MCP servers,
   `api_version` 26). A host path that contains gatekeeper's own state, socket,
-  config or audit directory is refused by gatekeeper and fails the whole hook;
-  the reason is in the worker log.
+  config or audit directory is refused by gatekeeper and fails the whole hook
+  for a sandbox; the reason is in the worker log. A host session gets an empty
+  folder instead (see [Host sessions](#host-sessions)).
 - The sandbox reaches the AoE daemon, not gatekeeper, so gatekeeper's own
   listener only has to be reachable from the host. Sandboxes without the unix
   socket route (VM-backed runtimes, containers created before the mount) need the

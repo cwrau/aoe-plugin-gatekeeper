@@ -52,16 +52,22 @@ func TestRegisterSendsBodyAndParsesToken(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"abc","token":"tok"}`))
 	}))
-	id, tok, err := c.Register(context.Background(), "aoe:s1", "dev", []pathmap.Pair{{Container: "/workspace/x", Host: "/h/x"}}, 720*time.Hour)
+	id, tok, err := c.Register(context.Background(), "aoe:s1", "dev", []pathmap.Pair{{Container: "/workspace/x", Host: "/h/x"}}, 720*time.Hour, true)
 	if err != nil || id != "abc" || tok != "tok" {
 		t.Fatalf("%q %q %v", id, tok, err)
 	}
-	if got["label"] != "aoe:s1" || got["profile"] != "dev" || got["expires_in"] != "720h0m0s" {
+	if got["label"] != "aoe:s1" || got["profile"] != "dev" || got["expires_in"] != "720h0m0s" || got["sandboxed"] != true {
 		t.Fatalf("%v", got)
 	}
 	pm := got["path_map"].([]any)[0].(map[string]any)
 	if pm["container"] != "/workspace/x" || pm["host"] != "/h/x" {
 		t.Fatalf("%v", pm)
+	}
+	if _, _, err := c.Register(context.Background(), "aoe:h1", "dev", []pathmap.Pair{{Container: "/h/x", Host: "/h/x"}}, time.Hour, false); err != nil {
+		t.Fatal(err)
+	}
+	if v, has := got["sandboxed"]; !has || v != false {
+		t.Fatalf("a host session must say sandboxed false, not leave it to gatekeeper's default: %v", got)
 	}
 }
 

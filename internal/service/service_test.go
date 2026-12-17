@@ -31,17 +31,31 @@ type fakeGK struct {
 	lastProfile string
 	lastExpiry  time.Duration
 	active      map[string]bool
+
+	lastSandboxed bool
+	registerErrs  []error
+	allPaths      [][]pathmap.Pair
 }
 
 func newFake() *fakeGK { return &fakeGK{active: map[string]bool{}} }
 
 func (f *fakeGK) rec(s string) { f.calls = append(f.calls, s) }
 
-func (f *fakeGK) Register(_ context.Context, label, profile string, paths []pathmap.Pair, exp time.Duration) (string, string, error) {
+func (f *fakeGK) Register(_ context.Context, label, profile string, paths []pathmap.Pair, exp time.Duration, sandboxed bool) (string, string, error) {
 	// Sleep after the fake's own lock is released so unserialized callers overlap.
 	defer time.Sleep(10 * time.Millisecond)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.allPaths = append(f.allPaths, paths)
+	f.lastSandboxed = sandboxed
+	if len(f.registerErrs) > 0 {
+		err := f.registerErrs[0]
+		f.registerErrs = f.registerErrs[1:]
+		if err != nil {
+			f.rec("register-failed:" + label)
+			return "", "", err
+		}
+	}
 	f.nextID++
 	id := fmt.Sprintf("new%d", f.nextID)
 	f.rec("register:" + label)
@@ -282,19 +296,11 @@ func TestInvalidProxiedNameFailsBeforeAnyGatekeeperCall(t *testing.T) {
 	}
 }
 
-func TestHostSessionAndMissingIDAreRejected(t *testing.T) {
+func TestMissingIDAndGarbageAreRejected(t *testing.T) {
 	gk := newFake()
 	r := decodeReq(t)
-	r.Sandboxed = false
+	r.SessionID = ""
 	b, err := json.Marshal(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc(gk, nil).Rewrite(context.Background(), b); err == nil {
-		t.Fatal("host session must be rejected")
-	}
-	r.Sandboxed, r.SessionID = true, ""
-	b, err = json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +460,7 @@ func TestNewWithSetupRunsOncePerRewrite(t *testing.T) {
 // blockRegister blocks Register until its context is done.
 type blockRegister struct{ *fakeGK }
 
-func (b *blockRegister) Register(ctx context.Context, _, _ string, _ []pathmap.Pair, _ time.Duration) (string, string, error) {
+func (b *blockRegister) Register(ctx context.Context, _, _ string, _ []pathmap.Pair, _ time.Duration, _ bool) (string, string, error) {
 	<-ctx.Done()
 	return "", "", ctx.Err()
 }

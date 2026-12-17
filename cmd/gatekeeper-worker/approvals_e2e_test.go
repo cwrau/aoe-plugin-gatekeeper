@@ -93,7 +93,7 @@ func startHostSim(t *testing.T, values map[string]string) *hostSim {
 	conn := jsonrpc.NewConn(workerOutW)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx, cancel := context.WithCancel(context.Background())
-	svc := wire(conn, func(string) string { return "" }, logger)
+	svc, _ := wire(conn, func(string) string { return "" }, logger)
 	svc.After = func(time.Duration) <-chan time.Time { // reconnect at once
 		c := make(chan time.Time, 1)
 		c <- time.Now()
@@ -103,8 +103,10 @@ func startHostSim(t *testing.T, values map[string]string) *hostSim {
 	go func() { _ = conn.Serve(ctx, hostOutR) }()
 	h := &hostSim{calls: make(chan hostCall, 1000), to: hostOutW}
 	kv := testkv.New()
+	scanErr := make(chan error, 1)
 	go func() {
 		sc := bufio.NewScanner(workerOutR)
+		defer func() { scanErr <- sc.Err() }()
 		sc.Buffer(make([]byte, 64<<10), 8<<20)
 		for sc.Scan() {
 			var m struct {
@@ -145,6 +147,14 @@ func startHostSim(t *testing.T, values map[string]string) *hostSim {
 		cancel()
 		_ = hostOutW.Close()
 		_ = workerOutW.Close()
+		select {
+		case err := <-scanErr:
+			if err != nil {
+				t.Errorf("scan worker stdout: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("the host simulator did not stop")
+		}
 	})
 	return h
 }
@@ -245,7 +255,7 @@ func TestWorkerResumesTheStreamAfterItDrops(t *testing.T) {
 		t.Fatalf("first connect sent Last-Event-ID %q", got)
 	}
 	gk.feed("snapshot", "700", e2eSnapshot)
-	h.await(t, "the page state", slotPush("page"))
+	h.await(t, "the page state with the approval", pageWithApprovals)
 
 	gk.drop <- struct{}{} // the server ends the stream
 	h.await(t, "the offline chip", func(c hostCall) bool {

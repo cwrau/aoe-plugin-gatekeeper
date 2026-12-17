@@ -40,6 +40,40 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	}
 }
 
+func TestHostPassthroughDefaultsOnAndCanBeTurnedOff(t *testing.T) {
+	e := env(map[string]string{"XDG_RUNTIME_DIR": "/r"})
+	s, _, err := loadSettings(context.Background(), fakeCall(nil, nil), e)
+	if err != nil || !s.HostPassthrough {
+		t.Fatalf("%+v %v", s, err)
+	}
+	s, _, err = loadSettings(context.Background(), fakeCall(map[string]string{"host_passthrough": `false`}, nil), e)
+	if err != nil || s.HostPassthrough {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if _, _, err := loadSettings(context.Background(), fakeCall(map[string]string{"host_passthrough": `"no"`}, nil), e); err == nil || !strings.Contains(err.Error(), "host_passthrough") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestStateDirFollowsXDG(t *testing.T) {
+	for name, c := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"xdg":          {map[string]string{"XDG_STATE_HOME": "/s", "HOME": "/home/u"}, "/s/aoe-plugin-gatekeeper"},
+		"home":         {map[string]string{"HOME": "/home/u"}, "/home/u/.local/state/aoe-plugin-gatekeeper"},
+		"relative xdg": {map[string]string{"XDG_STATE_HOME": "s", "HOME": "/home/u"}, "/home/u/.local/state/aoe-plugin-gatekeeper"},
+		"none":         {map[string]string{}, ""},
+		"relative":     {map[string]string{"HOME": "home"}, ""},
+	} {
+		c.env["XDG_RUNTIME_DIR"] = "/r"
+		s, _, err := loadSettings(context.Background(), fakeCall(nil, nil), env(c.env))
+		if err != nil || s.StateDir != c.want {
+			t.Errorf("%s: %q %v", name, s.StateDir, err)
+		}
+	}
+}
+
 func TestLoadSettingsValues(t *testing.T) {
 	s, sock, err := loadSettings(context.Background(), fakeCall(map[string]string{
 		"profile":              `"strict"`,

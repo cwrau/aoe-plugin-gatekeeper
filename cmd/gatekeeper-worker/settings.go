@@ -31,7 +31,31 @@ const (
 var settingsTimeout = 4 * time.Second
 
 // settingKeys are all keys loadSettings reads, fetched concurrently.
-var settingKeys = []string{"profile", "session_expiry_hours", "rules", "admin_socket", "mode"}
+var settingKeys = []string{"profile", "session_expiry_hours", "rules", "admin_socket", "mode", "host_passthrough"}
+
+const stateDirName = "aoe-plugin-gatekeeper"
+
+func stateDir(getenv func(string) string) string {
+	if dir := getenv("XDG_STATE_HOME"); filepath.IsAbs(dir) {
+		return filepath.Join(dir, stateDirName)
+	}
+	if home := getenv("HOME"); filepath.IsAbs(home) {
+		return filepath.Join(home, ".local", "state", stateDirName)
+	}
+	return ""
+}
+
+func boolValue(vals map[string]json.RawMessage, key string, def bool) (bool, error) {
+	v := vals[key]
+	if v == nil {
+		return def, nil
+	}
+	var b bool
+	if err := json.Unmarshal(v, &b); err != nil {
+		return false, fmt.Errorf("setting %s must be true or false", key)
+	}
+	return b, nil
+}
 
 const (
 	defaultRemoteMCPURL = "http://127.0.0.1:8790"
@@ -189,6 +213,11 @@ func loadSettings(ctx context.Context, call callFunc, getenv func(string) string
 		return s, "", fmt.Errorf("setting session_expiry_hours must be between 1 and %d", maxExpiryHours)
 	}
 	s.Expiry = time.Duration(hours * float64(time.Hour))
+
+	if s.HostPassthrough, err = boolValue(vals, "host_passthrough", true); err != nil {
+		return s, "", err
+	}
+	s.StateDir = stateDir(getenv)
 
 	if raw := vals["rules"]; raw != nil {
 		var items []map[string]any

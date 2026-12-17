@@ -10,8 +10,8 @@ aoe_version = ">=1.11.0, <2.0.0"
 description = "Routes a sandboxed session's MCP servers through gatekeeper-mcp so credentials stay on the host and tool calls follow its approval policy."
 
 # runtime.worker - required for any worker plugin.
-# mcp.rewrite    - serves the hook. The worker receives each sandboxed
-#                  session's resolved MCP server definitions INCLUDING secret
+# mcp.rewrite    - serves the hook. The worker receives every session's
+#                  (sandboxed or not) resolved MCP server definitions INCLUDING secret
 #                  env and header values. They go only to gatekeeper's admin
 #                  unix socket; they are never logged and never returned to
 #                  the host.
@@ -79,6 +79,13 @@ id = "actions"
 slot = "row-badge"
 id = "approval"
 
+# row-badge: a host session that could not be registered with gatekeeper
+#   starts without MCP servers; this badge says so, with the reason as its
+#   tooltip, until the next launch registers.
+[[ui]]
+slot = "row-badge"
+id = "registration"
+
 [[ui]]
 slot = "pane"
 id = "approvals"
@@ -97,8 +104,10 @@ icon = "shield-check"
 entry = "pages/approvals.html"
 deep_link = true
 
+# Every session, sandboxed or not, is registered with gatekeeper; a host
+# session keeps its servers while host_passthrough is on.
 [hooks.mcp_rewrite]
-applies_to = "sandbox"
+applies_to = "all"
 timeout_ms = 10000
 # Runs after any plugin that injects servers, so their servers get proxied too.
 order = 1000
@@ -140,6 +149,13 @@ type = "integer"
 min = 1
 max = 720
 default = 720
+
+[[settings]]
+key = "host_passthrough"
+label = "Host sessions keep their servers"
+description = "Temporary. On: a session without a sandbox is registered with gatekeeper (sandboxed false, its working directory as its only folder) but keeps its MCP servers as AoE resolved them. Off: its servers go through gatekeeper like a sandbox's. Either way a host session whose registration fails starts with no MCP servers. Has no effect in remote mode, where host sessions are left alone."
+type = "bool"
+default = true
 
 [[settings]]
 key = "rules"
