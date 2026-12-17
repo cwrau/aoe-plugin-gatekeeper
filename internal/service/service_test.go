@@ -317,19 +317,7 @@ func TestAServerGatekeeperCannotTakeIsRemovedAndShown(t *testing.T) {
 	}
 }
 
-type fakeProber struct {
-	got   []string
-	oauth map[string]bool
-}
-
-func (f *fakeProber) Probe(_ context.Context, cs []rewrite.Server) map[string]bool {
-	for _, c := range cs {
-		f.got = append(f.got, c.Name)
-	}
-	return f.oauth
-}
-
-func TestServersNeedingAnOAuthLoginAreRemoved(t *testing.T) {
+func TestAServerThatNeedsAnOAuthLoginIsRegisteredAsAPlainUpstream(t *testing.T) {
 	gk := newFake()
 	r := decodeReq(t)
 	r.Servers = append(r.Servers,
@@ -340,38 +328,20 @@ func TestServersNeedingAnOAuthLoginAreRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := svc(gk)
-	p := &fakeProber{oauth: map[string]bool{"linear": true}}
-	s.OAuth = p
+	st := newStatus()
+	s.Status = st
 	res, err := s.Rewrite(context.Background(), b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(p.got, ",") != "linear" {
-		t.Fatalf("probed %v", p.got)
-	}
-	if got := asJSON(t, res); got != `{"drop":["ha","keyed","linear"],"add":[{"name":"ha","serve":{"prefix":false}},{"name":"keyed","serve":{"prefix":false}},{"name":"gatekeeper","serve":{"prefix":false}}]}` {
+	if got := asJSON(t, res); got != `{"drop":["ha","keyed","linear"],"add":[{"name":"ha","serve":{"prefix":false}},{"name":"keyed","serve":{"prefix":false}},{"name":"linear","serve":{"prefix":false}},{"name":"gatekeeper","serve":{"prefix":false}}]}` {
 		t.Fatalf("%s", got)
 	}
-}
-
-func TestRemoteModeProbesNothing(t *testing.T) {
-	gk := newFake()
-	r := decodeReq(t)
-	r.Servers = append(r.Servers, rewrite.Server{Name: "linear", Type: "http", URL: "https://mcp.linear.example/mcp"})
-	b, err := json.Marshal(r)
-	if err != nil {
-		t.Fatal(err)
+	if got := gk.lastDefs["linear"]; got.Type != "http" || got.URL != "https://mcp.linear.example/mcp" || len(got.Headers) != 0 {
+		t.Fatalf("%+v", got)
 	}
-	s := New(gk, newTokens(), func(context.Context) (Settings, error) {
-		return Settings{Remote: true, Expiry: time.Hour}, nil
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	p := &fakeProber{}
-	s.OAuth = p
-	if _, err := s.Rewrite(context.Background(), b); err != nil {
-		t.Fatal(err)
-	}
-	if len(p.got) != 0 {
-		t.Fatalf("%v", p.got)
+	if len(st.removed["s1"]) != 0 {
+		t.Fatalf("%v", st.removed["s1"])
 	}
 }
 

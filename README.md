@@ -207,16 +207,19 @@ none). Removed are:
   url that is not absolute http(s), invalid header or env names, oversized
   values). The worker checks this before registering, so one bad server no
   longer fails the whole launch.
-- http and sse servers that need an OAuth login, which gatekeeper cannot do
-  yet: a server without an `Authorization` header that answers a plain
-  `initialize` (sse: a `GET`) with `401` and a `Bearer` challenge. The worker
-  probes each such server at launch (3 seconds at most, no redirects followed)
-  and remembers the answer for 10 minutes, a failed probe for 1 minute. A
-  server that does not answer in time is kept.
 - in remote mode, every server AoE serves: the remote proxy registers servers
   by name from the main gatekeeper's catalog, which has no AoE credentials.
 
-gatekeeper's policy matches these servers like any other, by `mcp:<server>/<tool>`.
+An http or sse server that needs an OAuth login goes to gatekeeper like any
+other, as configured. gatekeeper is its OAuth client: it logs in when the server
+asks (see "OAuth login" in gatekeeper's README) and raises an `oauth_login`
+human action, which shows up here as "actions needed" (see [Human
+actions](#human-actions)). The worker itself never contacts an upstream. An AoE
+login for the same server (`aoe mcp login`) is not used: AoE attaches it only to
+the server's unmodified entry, and this hook replaces that entry with its own,
+so the session gets gatekeeper's entry and no second route around it.
+
+gatekeeper's policy matches the servers that go through it like any other, by `mcp:<server>/<tool>`.
 A plugin's server keeps the name AoE gave it (for example `aoe` or
 `<plugin prefix>__<name>`), so gatekeeper's rules need entries for those names,
 or their calls fall to `mcp_default`.
@@ -397,8 +400,6 @@ same event stream (`snapshot` carries `actions`, then `action` and
   gateway it also gets the session's credential for each server AoE serves.
   Those credentials go only to gatekeeper's admin socket, like other secrets,
   and stop working once the AoE session is trashed, archived or deleted.
-- The OAuth probe sends the server's own headers to its own URL, as the agent
-  would; nothing else leaves the host.
 - Secrets are sent only to gatekeeper's admin socket. They are never logged and
   never returned to the host. Errors name keys and servers, never values, but
   AoE discards a failed hook's error text and only records a rejection, so the
@@ -456,8 +457,9 @@ same event stream (`snapshot` carries `actions`, then `action` and
   `Accept: application/json, text/event-stream` and reads either form.
 - The worker sends no `initialize` before `tools/list` and `tools/call`:
   gatekeeper's endpoint is stateless.
-- MCP servers that need an OAuth login are removed until gatekeeper can log in
-  to them.
+- An MCP server that needs an OAuth login needs a gatekeeper that logs in to
+  upstreams itself; an older gatekeeper answers its calls with `upstream
+  unavailable`.
 
 ## Development
 

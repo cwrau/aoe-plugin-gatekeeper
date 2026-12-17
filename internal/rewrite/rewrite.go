@@ -32,7 +32,6 @@ var upstreamName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 const (
 	ReasonNoCredential = "AoE handed no credential for it; pick this plugin as the MCP gateway in AoE's settings"
 	ReasonRemote       = "plugin-served servers are not supported in remote mode yet"
-	ReasonOAuth        = "it needs an OAuth login, which gatekeeper cannot do yet"
 	ReasonName         = "gatekeeper needs a name matching [a-z0-9][a-z0-9_-]{0,63}"
 )
 
@@ -105,11 +104,9 @@ type Removal struct {
 }
 
 // Options tune MakePlan. Remote registers names only, so definitions are not
-// checked and AoE-served entries cannot be forwarded. OAuth names the servers
-// a probe found to need an OAuth login.
+// checked and AoE-served entries cannot be forwarded.
 type Options struct {
 	Remote bool
-	OAuth  map[string]bool
 }
 
 // Plan is the classification of a request's servers.
@@ -168,9 +165,6 @@ func classify(s Server, o Options) (Server, string) {
 	if err := validate(def); err != "" {
 		return Server{}, err
 	}
-	if o.OAuth[s.Name] {
-		return Server{}, ReasonOAuth
-	}
 	return def, ""
 }
 
@@ -185,33 +179,6 @@ func aoeServed(s Server) bool {
 			if strings.Contains(v, credRef) {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-// OAuthCandidates are the servers MakePlan would proxy as http or sse without
-// an Authorization header: the only ones that can need an OAuth login.
-func OAuthCandidates(req Request) []Server {
-	var out []Server
-	for _, s := range req.Servers {
-		if s.Name == CoreName || (s.Type != "http" && s.Type != "sse") || s.Upstream != nil || aoeServed(s) {
-			continue
-		}
-		if _, reason := classify(s, Options{}); reason != "" {
-			continue
-		}
-		if !hasAuthorization(s.Headers) {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-func hasAuthorization(h map[string]string) bool {
-	for k := range h {
-		if strings.EqualFold(k, "Authorization") {
-			return true
 		}
 	}
 	return false

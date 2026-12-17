@@ -11,7 +11,6 @@ import (
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/approvals"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/gkclient"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/jsonrpc"
-	"github.com/cwrau/aoe-plugin-gatekeeper/internal/oauthprobe"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/proxy"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rewrite"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/service"
@@ -71,7 +70,6 @@ func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) (
 	store := tokens.New(conn.Call)
 	sessions := newService(conn, store, getenv, logger)
 	sessions.Status = service.NewRowStatus(conn.Call, logger)
-	sessions.OAuth = oauthprobe.New()
 	conn.Handle("mcp.rewrite", sessions.Rewrite)
 	conn.OnNotify("session.lifecycle.changed", func(params json.RawMessage) {
 		sessions.Lifecycle(context.Background(), params)

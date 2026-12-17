@@ -86,7 +86,7 @@ func TestRowStatusListsRemovedServersInAPaneUntilNoneAreRemoved(t *testing.T) {
 	if len(h.calls) != 0 {
 		t.Fatalf("nothing to clear: %v", h.calls)
 	}
-	st.Removed(context.Background(), "s1", []rewrite.Removal{{Name: "linear", Reason: rewrite.ReasonOAuth}, {Name: strings.Repeat("N", 500), Reason: rewrite.ReasonName}})
+	st.Removed(context.Background(), "s1", []rewrite.Removal{{Name: "linear", Reason: rewrite.ReasonNoCredential}, {Name: strings.Repeat("N", 500), Reason: rewrite.ReasonName}})
 	if len(h.calls) != 1 || !strings.HasPrefix(h.calls[0], "ui.state.set ") {
 		t.Fatalf("%v", h.calls)
 	}
@@ -105,7 +105,7 @@ func TestRowStatusListsRemovedServersInAPaneUntilNoneAreRemoved(t *testing.T) {
 	if p.Slot != RemovedSlot || p.ID != RemovedID || p.Session != "s1" || p.Payload.Title == "" || len(p.Payload.Blocks) != 3 {
 		t.Fatalf("%+v", p)
 	}
-	if b := p.Payload.Blocks[1]; b.Kind != "row" || b.Label != "linear" || b.Value != rewrite.ReasonOAuth {
+	if b := p.Payload.Blocks[1]; b.Kind != "row" || b.Label != "linear" || b.Value != rewrite.ReasonNoCredential {
 		t.Fatalf("%+v", b)
 	}
 	if utf8.RuneCountInString(p.Payload.Blocks[2].Label) > 80 {

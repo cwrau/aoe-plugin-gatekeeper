@@ -79,11 +79,6 @@ type Status interface {
 	Removed(ctx context.Context, sessionID string, removed []rewrite.Removal)
 }
 
-// Prober finds the servers among candidates that need an OAuth login.
-type Prober interface {
-	Probe(ctx context.Context, candidates []rewrite.Server) map[string]bool
-}
-
 // Settings are the per-call plugin settings.
 type Settings struct {
 	Profile  string
@@ -104,7 +99,6 @@ type Service struct {
 	now       func() time.Time
 
 	Status Status
-	OAuth  Prober
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -226,13 +220,7 @@ func (s *Service) register(ctx context.Context, start time.Time, req rewrite.Req
 		gk: gk, session: req.SessionID, label: label(req.SessionID), profile: cfg.Profile,
 		sandboxed: req.Sandboxed, expiry: cfg.Expiry,
 	}
-	opts := rewrite.Options{Remote: cfg.Remote}
-	if !cfg.Remote && s.OAuth != nil {
-		if c := rewrite.OAuthCandidates(req); len(c) > 0 {
-			opts.OAuth = s.OAuth.Probe(ctx, c)
-		}
-	}
-	plan := rewrite.MakePlan(req, opts)
+	plan := rewrite.MakePlan(req, rewrite.Options{Remote: cfg.Remote})
 	r.names, r.defs = plan.Proxied, plan.Upstreams
 	if req.Sandboxed {
 		var mounts []pathmap.Mount

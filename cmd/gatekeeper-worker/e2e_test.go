@@ -270,7 +270,9 @@ func e2eGatewayRequest(oauthURL string) string {
 func TestEndToEndEveryServerGoesThroughGatekeeper(t *testing.T) {
 	admin, sock := startFakeAdmin(t)
 	sockJSON, _ := json.Marshal(sock)
+	var contacted atomic.Int32
 	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contacted.Add(1)
 		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="x"`)
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
@@ -298,7 +300,7 @@ func TestEndToEndEveryServerGoesThroughGatekeeper(t *testing.T) {
 	for _, a := range reply.Result.Add {
 		added = append(added, a.Name)
 	}
-	if strings.Join(reply.Result.Drop, ",") != "ha,jobs,linear,wakeup" || strings.Join(added, ",") != "ha,jobs,gatekeeper" {
+	if strings.Join(reply.Result.Drop, ",") != "ha,jobs,linear,wakeup" || strings.Join(added, ",") != "ha,jobs,linear,gatekeeper" {
 		t.Fatalf("drop %v add %v", reply.Result.Drop, added)
 	}
 	reqs := admin.snapshot()
@@ -314,17 +316,23 @@ func TestEndToEndEveryServerGoesThroughGatekeeper(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobs := upstreams["jobs"]
-	if len(upstreams) != 2 || jobs.Type != "http" || jobs.URL != "http://127.0.0.1:8080/mcp/plugins/io.example.jobs/jobs" || jobs.Headers["Authorization"] != "Bearer "+e2eCredential {
+	if len(upstreams) != 3 || jobs.Type != "http" || jobs.URL != "http://127.0.0.1:8080/mcp/plugins/io.example.jobs/jobs" || jobs.Headers["Authorization"] != "Bearer "+e2eCredential {
 		t.Fatalf("upstreams body mismatch (%d bytes)", len(reqs[2].body))
+	}
+	if linear := upstreams["linear"]; linear.Type != "http" || linear.URL != oauth.URL || len(linear.Headers) != 0 {
+		t.Fatalf("an OAuth server goes to gatekeeper as a plain http upstream: %+v", linear)
+	}
+	if n := contacted.Load(); n != 0 {
+		t.Fatalf("the worker contacted the OAuth server %d times; only gatekeeper talks to upstreams", n)
 	}
 	if strings.Contains(reqs[2].body, "AOE_PLUGIN_MCP_CRED_") || strings.Contains(reqs[2].body, `"plugin"`) || strings.Contains(reqs[2].body, `"upstream"`) {
 		t.Fatal("the reference or the plugin field reached gatekeeper")
 	}
 	if len(ui) != 1 || !strings.Contains(ui[0], `"slot":"pane"`) || !strings.Contains(ui[0], `"id":"removed"`) ||
-		!strings.Contains(ui[0], "wakeup") || !strings.Contains(ui[0], "linear") || !strings.Contains(ui[0], "OAuth") {
+		!strings.Contains(ui[0], "wakeup") || strings.Contains(ui[0], "linear") {
 		t.Fatalf("ui %v", ui)
 	}
-	if !strings.Contains(logs, "wakeup") || !strings.Contains(logs, "linear") {
+	if !strings.Contains(logs, "wakeup") {
 		t.Fatalf("removals not logged (%d bytes)", len(logs))
 	}
 }

@@ -147,33 +147,17 @@ func TestServersGatekeeperCannotTakeAreRemovedWithAReason(t *testing.T) {
 	}
 }
 
-func TestOAuthServersAreRemovedUntilGatekeeperCanLogIn(t *testing.T) {
-	req := Request{Servers: []Server{httpSrv("linear", "https://mcp.linear.app/mcp", nil), httpSrv("public", "https://p/mcp", nil)}}
-	p := MakePlan(req, Options{OAuth: map[string]bool{"linear": true}})
-	if _, ok := p.Upstreams["linear"]; ok || !strings.Contains(removed(p)["linear"], "OAuth") {
-		t.Fatalf("%+v", p)
+func TestAnHTTPServerWithoutCredentialsGoesToGatekeeperWhichLogsInItself(t *testing.T) {
+	req := Request{Servers: []Server{httpSrv("linear", "https://mcp.linear.app/mcp", nil), {Name: "events", Type: "sse", URL: "https://e.example/sse"}}}
+	p := MakePlan(req, Options{})
+	if len(p.Removed) != 0 {
+		t.Fatalf("%v", p.Removed)
 	}
-	if _, ok := p.Upstreams["public"]; !ok {
-		t.Fatal("a server that answered without asking for a login stays")
+	if got := p.Upstreams["linear"]; got.Type != "http" || got.URL != "https://mcp.linear.app/mcp" || len(got.Headers) != 0 {
+		t.Fatalf("%+v", got)
 	}
-}
-
-func TestOAuthCandidatesAreHTTPServersWithoutAnAuthorizationHeader(t *testing.T) {
-	req := Request{Servers: []Server{
-		httpSrv("a", "https://a", nil),
-		{Name: "b", Type: "sse", URL: "https://b"},
-		httpSrv("c", "https://c", map[string]string{"authorization": "Bearer x"}),
-		srv("d", "stdio"),
-		{Name: "e", Type: "http", URL: "http://d/mcp", Upstream: &Upstream{URL: "http://d/mcp"}},
-		{Name: "f", Type: "http", URL: "http://d/mcp/plugins/p/f", Plugin: "p"},
-		httpSrv("Bad.Name", "https://g", nil),
-	}}
-	var got []string
-	for _, s := range OAuthCandidates(req) {
-		got = append(got, s.Name)
-	}
-	if strings.Join(got, ",") != "a,b" {
-		t.Fatalf("%v", got)
+	if got := p.Upstreams["events"]; got.Type != "sse" || got.URL != "https://e.example/sse" {
+		t.Fatalf("%+v", got)
 	}
 }
 
