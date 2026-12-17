@@ -112,69 +112,67 @@ func (s *Service) renew(ctx context.Context, sessionID string) {
 	s.logger.Info("renewed gatekeeper session", "aoe_session", sessionID, "sandboxed", cur.sandboxed)
 }
 
-// Sweep forgets the renewals and empty folders of sessions AoE no longer lists.
-func (s *Service) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) {
+// Sweep ends the sessions AoE lists as trashed, and those it no longer lists
+// that this worker saw listed before.
+func (s *Service) Sweep(ctx context.Context, live func(context.Context) (Listing, error)) {
 	cut := s.now()
-	alive, err := live(ctx)
+	listing, err := live(ctx)
 	if err != nil {
 		s.logger.Warn("list AoE sessions for the sweep", "error", err)
 		return
 	}
-	if len(alive) == 0 {
+	if len(listing) == 0 {
 		return
 	}
-	s.regMu.Lock()
-	var gone []string
-	for id, r := range s.regs {
-		if !alive[id] && !r.registered.After(cut) {
-			gone = append(gone, id)
-		}
-	}
-	s.regMu.Unlock()
-	for _, id := range gone {
-		s.forgetIfStale(id, cut)
-	}
+	ended := s.endedIn(listing)
 
-	cfg, _, err := s.setup(ctx)
-	if err != nil || cfg.StateDir == "" {
-		return
-	}
-	base := filepath.Join(cfg.StateDir, emptyDirName)
-	ents, err := os.ReadDir(base)
+	cfg, gk, err := s.setup(ctx)
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			s.logger.Warn("read the empty folders", "error", err)
-		}
+		s.logger.Warn("plugin settings for the sweep", "error", err)
 		return
 	}
-	for _, e := range ents {
-		id := e.Name()
-		if alive[id] || !validSessionID(id) {
+	if len(ended) == 0 {
+		return
+	}
+	lctx, cancel := context.WithTimeout(ctx, s.budget)
+	existing, err := gk.List(lctx)
+	cancel()
+	if err != nil {
+		s.logger.Warn("list gatekeeper sessions for the sweep", "error", err)
+		return
+	}
+	for _, id := range ended {
+		s.end(ctx, cfg, gk, existing, id, cut)
+	}
+}
+
+func (s *Service) endedIn(listing Listing) []string {
+	s.regMu.Lock()
+	defer s.regMu.Unlock()
+	ended := map[string]bool{}
+	for id, st := range listing {
+		if st.Trashed {
+			ended[id] = true
 			continue
 		}
-		s.removeEmptyFolder(base, id)
+		s.seen[id] = true
+		delete(s.pending, id)
 	}
-}
-
-func (s *Service) forgetIfStale(sessionID string, cut time.Time) {
-	l := s.lockFor(sessionID)
-	l.Lock()
-	defer l.Unlock()
-	if r := s.getReg(sessionID); r != nil && !r.registered.After(cut) {
-		s.setReg(sessionID, nil)
+	for _, known := range []map[string]bool{s.seen, s.pending} {
+		for id := range known {
+			if _, listed := listing[id]; !listed {
+				ended[id] = true
+			}
+		}
 	}
-}
-
-func (s *Service) removeEmptyFolder(base, sessionID string) {
-	l := s.lockFor(sessionID)
-	l.Lock()
-	defer l.Unlock()
-	if s.getReg(sessionID) != nil {
-		return
+	out := make([]string, 0, len(ended))
+	for id := range ended {
+		if validSessionID(id) {
+			out = append(out, id)
+		}
 	}
-	if err := os.RemoveAll(filepath.Join(base, sessionID)); err != nil {
-		s.logger.Warn("remove empty folder", "aoe_session", sessionID, "error", err)
-	}
+	slices.Sort(out)
+	return out
 }
 
 const emptyDirName = "empty"

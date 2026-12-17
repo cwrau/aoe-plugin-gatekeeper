@@ -460,15 +460,16 @@ func TestSweepRemovesEmptyFoldersAndRenewalsOfEndedSessionsOnly(t *testing.T) {
 		}
 	}
 	gone, live := filepath.Join(e.stateDir, "empty", "gone"), filepath.Join(e.stateDir, "empty", "live")
+	e.s.Sweep(context.Background(), func(context.Context) (Listing, error) { return Listing{"gone": {}, "live": {}}, nil })
 
-	e.s.Sweep(context.Background(), func(context.Context) (map[string]bool, error) { return nil, errors.New("host down") })
+	e.s.Sweep(context.Background(), func(context.Context) (Listing, error) { return nil, errors.New("host down") })
 	for _, d := range []string{gone, live} {
 		if _, err := os.Stat(d); err != nil {
 			t.Fatalf("a failed session list must remove nothing: %v", err)
 		}
 	}
 
-	e.s.Sweep(context.Background(), func(context.Context) (map[string]bool, error) { return map[string]bool{"live": true}, nil })
+	e.s.Sweep(context.Background(), func(context.Context) (Listing, error) { return Listing{"live": {}}, nil })
 	if _, err := os.Stat(gone); !os.IsNotExist(err) {
 		t.Fatalf("the ended session's folder stayed: %v", err)
 	}
@@ -489,7 +490,7 @@ func TestSweepLeavesFilesOutsideTheEmptyFoldersAlone(t *testing.T) {
 	if err := os.WriteFile(other, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e.s.Sweep(context.Background(), func(context.Context) (map[string]bool, error) { return map[string]bool{}, nil })
+	e.s.Sweep(context.Background(), func(context.Context) (Listing, error) { return Listing{"other": {}}, nil })
 	if _, err := os.Stat(other); err != nil {
 		t.Fatal(err)
 	}

@@ -51,8 +51,8 @@ two apart.
   filesystem root, a folder holding gatekeeper's own state, one that does not
   exist) or the session has no absolute working directory, it gets an empty
   folder of its own instead: `$XDG_STATE_HOME/aoe-plugin-gatekeeper/empty/<aoe
-  session id>` (falling back to `~/.local/state`), mode `0700`, removed once
-  AoE no longer lists the session.
+  session id>` (falling back to `~/.local/state`), mode `0700`, removed when
+  the session ends (see below).
 - While the temporary `host_passthrough` setting is on (the default), a host
   session keeps its MCP servers exactly as AoE resolved them; the registration
   only exists for gatekeeper's policy. With it off, a host session's servers go
@@ -71,6 +71,25 @@ session. A failed renewal keeps the old session and retries with a growing
 backoff (1 to 30 minutes) until it expires. The renewal records live in the
 worker's memory only (they hold the upstream definitions), so a restarted
 worker renews nothing until each session's next launch.
+
+A session that ends loses its gatekeeper registrations at once instead of
+living out the session expiry. "Ends" means AoE trashed or deleted it: on
+`session.lifecycle.changed` with kind `trashed` or `deleted` the worker revokes
+every gatekeeper session labelled `aoe:<id>`, forgets its token and renewal and
+removes its empty folder. A trashed session can be restored, but trash stops
+it, and its next launch registers it again like any launch; an event older than
+the session's current registration (a restore and relaunch that came first) is
+ignored. Archived, stopped and restored sessions keep their registration.
+
+Lifecycle events are best effort, so the 10-minute sweep is a backstop: it
+revokes the registrations (and empty folders) of sessions AoE lists as trashed,
+and of sessions it no longer lists that an earlier sweep of this worker saw
+listed. A session it never saw listed is left alone, even one this worker
+registered: AoE lists only the daemon's own profile, yet the daemon can launch
+sessions of other profiles, and other hosts may share the same gatekeeper and
+label scheme. A revoke that fails (gatekeeper down) is retried by the next
+sweep. Registrations of sessions purged while no worker was running, or before
+a sweep saw them, still expire on their own.
 
 Each session runs its own copy of every stdio upstream in gatekeeper. The
 per-session process cost was sized for http servers only: whoever adds stdio

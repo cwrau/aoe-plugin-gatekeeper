@@ -120,6 +120,17 @@ func (f *fakeTokens) Put(_ context.Context, sessionID, token string, expires tim
 	return nil
 }
 
+func (f *fakeTokens) Delete(_ context.Context, sessionID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.log != nil {
+		f.log("forget:" + sessionID)
+	}
+	delete(f.tokens, sessionID)
+	delete(f.expires, sessionID)
+	return nil
+}
+
 func tokensOf(s *Service) *fakeTokens { return s.tokens.(*fakeTokens) }
 
 func svc(gk Gatekeeper, rs []rules.Rule) *Service {

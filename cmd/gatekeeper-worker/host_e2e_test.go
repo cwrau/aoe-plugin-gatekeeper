@@ -70,6 +70,30 @@ func TestEndToEndHostSessionThatCannotRegisterStartsWithNoServers(t *testing.T) 
 	secretFree(t, "row badge", ui[0])
 }
 
+func TestEndToEndADeletedSessionLosesItsRegistration(t *testing.T) {
+	admin, sock := startFakeAdmin(t)
+	sockJSON, _ := json.Marshal(sock)
+	deletes := func() int {
+		n := 0
+		for _, r := range admin.snapshot() {
+			if r.method == "DELETE" && r.path == "/sessions/01d5e55" {
+				n++
+			}
+		}
+		return n
+	}
+	ev := `{"jsonrpc":"2.0","method":"session.lifecycle.changed","params":{"session_id":"sess-1","kind":"deleted","at":"2999-01-01T00:00:00Z"}}`
+	values := map[string]string{"admin_socket": string(sockJSON)}
+	runWorkerUntil(t, testkv.New(), []map[string]string{values, values}, []string{e2eHostRequest, ev}, func() bool { return deletes() >= 2 })
+	var got []string
+	for _, r := range admin.snapshot() {
+		got = append(got, r.method+" "+r.path)
+	}
+	if strings.Join(got, "|") != "GET /sessions|POST /sessions|DELETE /sessions/01d5e55|GET /sessions|DELETE /sessions/01d5e55" {
+		t.Fatalf("admin requests %q", got)
+	}
+}
+
 func TestEndToEndRemoteModeLeavesHostSessionsAlone(t *testing.T) {
 	admin, sock := startFakeAdmin(t)
 	sockJSON, _ := json.Marshal(sock)
