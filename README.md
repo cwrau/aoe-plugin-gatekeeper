@@ -102,7 +102,7 @@ aoe plugin install /path/to/aoe-plugin-gatekeeper
 
 Grant the `runtime.worker`, `mcp.rewrite` and `mcp.serve` capabilities when
 asked. The worker is built with `go build` (see `aoe-plugin.toml`). It needs an
-AoE with the MCP gateway (`api_version` 54). Pick this plugin as AoE's MCP
+AoE with the MCP gateway (`api_version` 56). Pick this plugin as AoE's MCP
 gateway (global setting `mcp.gateway_plugin`), or every server AoE serves is
 removed from every session.
 
@@ -198,7 +198,7 @@ none). Removed are:
   credential. AoE hands them only to the plugin its global `mcp.gateway_plugin`
   setting picks, and only for a session whose daemon URL passes its plaintext
   gate. With this plugin picked (it declares `gateway = true`, AoE
-  `api_version` 54), the hook runs after every other hook and each such entry
+  `api_version` 56), the hook runs after every other hook and each such entry
   carries an `upstream` (the daemon URL and the session's credential for that
   server); the worker registers it with gatekeeper as an http upstream and the
   credential never goes back to AoE or the agent.

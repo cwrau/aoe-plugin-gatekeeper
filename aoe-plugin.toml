@@ -1,11 +1,11 @@
 id = "io.cwrau.gatekeeper"
 name = "Gatekeeper"
 version = "0.1.0"
-api_version = 54
+api_version = 56
 # api_version is the effective gate: AoE rejects manifests newer than the host
 # supports. aoe_version is enforced at install and update too, but its lower
-# bound is looser than what api_version 54 already requires (the MCP gateway
-# needs 54, mcp.serve 26, mcp.rewrite 24, deep_link 20, the header chip 17,
+# bound is looser than what api_version 56 already requires (the MCP gateway
+# needs 56, mcp.serve 26, mcp.rewrite 24, deep_link 20, the header chip 17,
 # the page 16).
 aoe_version = ">=1.11.0, <2.0.0"
 description = "Routes every session's MCP servers through gatekeeper-mcp so credentials stay on the host and tool calls follow its approval policy."

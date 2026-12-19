@@ -113,8 +113,8 @@ func TestManifestAPIVersionCoversThePageAndHeaderSlots(t *testing.T) {
 	// page needs 16, header-start 17, deep_link 20, then mcp.rewrite 24 and
 	// mcp.serve 26 in upstream's numbering (main itself took 23 for the
 	// suggestions contract).
-	if v < 54 {
-		t.Fatalf("api_version %d, but the MCP gateway needs 54", v)
+	if v < 56 {
+		t.Fatalf("api_version %d, but the MCP gateway needs 56", v)
 	}
 	if strings.Contains(manifest(t), "deep_link = true") && v < 20 {
 		t.Fatalf("api_version %d, but deep_link needs 20", v)
