@@ -67,8 +67,13 @@ func startFakeAdmin(t *testing.T) (*fakeAdmin, string) {
 		t.Fatal(err)
 	}
 	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.record(r)
+		body := f.record(r)
 		switch {
+		case r.Method == "POST" && r.URL.Path == "/aoe/tools" && strings.Contains(body, `"name":"docs"`):
+			_, _ = w.Write([]byte(`{"tools":[{"name":"read_it","read_only":true},{"name":"write_it","read_only":false}]}`))
+		case r.Method == "POST" && r.URL.Path == "/aoe/tools":
+			w.WriteHeader(502)
+			_, _ = w.Write([]byte(`{"error":"the server's tools could not be listed"}`))
 		case r.Method == "GET" && r.URL.Path == "/sessions":
 			_, _ = w.Write([]byte(`[{"id":"01d5e55","label":"aoe:sess-1"},{"id":"0f0f0f0f0f0f0f0f","label":"aoe:other"}]`))
 		case r.Method == "POST" && r.URL.Path == "/sessions":

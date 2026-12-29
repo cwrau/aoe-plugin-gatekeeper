@@ -1,6 +1,6 @@
 id = "io.cwrau.gatekeeper"
 name = "Gatekeeper"
-version = "0.2.0"
+version = "0.3.0"
 api_version = 56
 # api_version is the effective gate: AoE rejects manifests newer than the host
 # supports. aoe_version is enforced at install and update too, but its lower

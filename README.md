@@ -101,6 +101,10 @@ Each session runs its own copy of every stdio upstream in gatekeeper. The
 per-session process cost was sized for http servers only: whoever adds stdio
 servers must raise gatekeeper's `max_processes` themselves.
 
+## Tool lists for AoE's switches
+
+With this plugin as `mcp.gateway_plugin`, an AoE that knows `mcp.gateway.tools.list` asks the worker for the tools of each `http`/`sse` server instead of connecting itself, so AoE needs no login of its own. The worker asks gatekeeper (`POST /aoe/tools`) for the names and read-only marks. Local mode only, and it needs a gatekeeper with that route.
+
 ## Install
 
 ```sh

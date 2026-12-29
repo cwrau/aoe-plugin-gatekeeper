@@ -81,6 +81,7 @@ func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) (
 		sessions.Lifecycle(context.Background(), params)
 	})
 	conn.Handle("mcp.servers.list", listServers)
+	conn.Handle(methodToolsList, gatewayTools(conn.Call, getenv, logger))
 	proxy.New(store, func(ctx context.Context) (string, error) { return loadMCPURL(ctx, conn.Call) }).Register(conn)
 
 	svc := approvals.NewService(conn, func(ctx context.Context) (approvals.Gatekeeper, error) {
