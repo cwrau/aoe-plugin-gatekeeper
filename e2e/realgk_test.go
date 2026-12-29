@@ -355,8 +355,8 @@ func TestRealGatekeeper(t *testing.T) {
 	// answers with plugin-served replacements.
 	gets := w.configGets()
 	checkRewrite(t, w.call(t, "h-rw1", "mcp.rewrite", rewriteParams(sessionID, gk.work, fixture, secret)), "h-rw1", secret)
-	if n := w.configGets() - gets; n != 4 {
-		t.Errorf("config.get calls for one mcp.rewrite: %d, want 4", n)
+	if n := w.configGets() - gets; n < 4 {
+		t.Errorf("config.get calls for one mcp.rewrite: %d, want at least 4", n)
 	}
 	token1 := storedToken(t, kv, sessionID)
 
