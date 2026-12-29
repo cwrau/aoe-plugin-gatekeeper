@@ -14,6 +14,7 @@ import (
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/proxy"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/rewrite"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/service"
+	"github.com/cwrau/aoe-plugin-gatekeeper/internal/titles"
 	"github.com/cwrau/aoe-plugin-gatekeeper/internal/tokens"
 )
 
@@ -66,12 +67,17 @@ func runApprovals(ctx context.Context, svc *approvals.Service, call callFunc, lo
 //
 // It returns the approvals service, which the caller starts with Run: it
 // follows gatekeeper's event stream and keeps the UI in step.
-func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) (*approvals.Service, *service.Service) {
+func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) (*approvals.Service, *service.Service, *titles.Syncer) {
 	store := tokens.New(conn.Call)
 	sessions := newService(conn, store, getenv, logger)
 	sessions.Status = service.NewRowStatus(conn.Call, logger)
-	conn.Handle("mcp.rewrite", sessions.Rewrite)
+	names := newTitles(conn, getenv, logger)
+	conn.Handle("mcp.rewrite", func(ctx context.Context, params json.RawMessage) (any, error) {
+		defer names.Kick()
+		return sessions.Rewrite(ctx, params)
+	})
 	conn.OnNotify("session.lifecycle.changed", func(params json.RawMessage) {
+		names.Kick()
 		sessions.Lifecycle(context.Background(), params)
 	})
 	conn.Handle("mcp.servers.list", listServers)
@@ -94,7 +100,21 @@ func wire(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) (
 		defer cancel()
 		svc.OpenAction(ctx, params)
 	})
-	return svc, sessions
+	return svc, sessions, names
+}
+
+func newTitles(conn *jsonrpc.Conn, getenv func(string) string, logger *slog.Logger) *titles.Syncer {
+	return titles.New(conn.Call, func(ctx context.Context) (titles.Gatekeeper, error) {
+		remote, err := loadRemote(ctx, conn.Call)
+		if err != nil || remote {
+			return nil, err
+		}
+		sock, err := loadAdminSocket(ctx, conn.Call, getenv)
+		if err != nil {
+			return nil, err
+		}
+		return gkclient.New(sock), nil
+	}, logger)
 }
 
 const (
@@ -153,7 +173,8 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	conn := jsonrpc.NewConn(os.Stdout)
-	approvalsSvc, sessions := wire(conn, os.Getenv, logger)
+	approvalsSvc, sessions, names := wire(conn, os.Getenv, logger)
+	go names.Run(ctx, renewInterval)
 	go runApprovals(ctx, approvalsSvc, conn.Call, logger)
 	go runRenewal(ctx, sessions, conn.Call)
 

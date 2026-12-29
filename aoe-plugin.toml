@@ -1,6 +1,6 @@
 id = "io.cwrau.gatekeeper"
 name = "Gatekeeper"
-version = "0.1.0"
+version = "0.2.0"
 api_version = 56
 # api_version is the effective gate: AoE rejects manifests newer than the host
 # supports. aoe_version is enforced at install and update too, but its lower
@@ -22,7 +22,8 @@ description = "Routes every session's MCP servers through gatekeeper-mcp so cred
 #                  gatekeeper with the session's gatekeeper token. The worker
 #                  never sees AoE's credentials.
 # notifications  - a toast when a tool call starts waiting for approval.
-# session.read   - session titles for the toast and the Approvals page (the
+# session.read   - session titles for the toast, the Approvals page and
+#                  gatekeeper's approval cards (sent to its admin socket) (the
 #                  page's own session list and "open session" need it too).
 # browser_open   - the Approvals page's "Open on gatekeeper" button (for an
 #                  approval and for a human action alike): the page

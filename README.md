@@ -71,6 +71,13 @@ backoff (1 to 30 minutes) until it expires. The renewal records live in the
 worker's memory only (they hold the upstream definitions), so a restarted
 worker renews nothing until each session's next launch.
 
+In local mode the worker also sends the session titles to gatekeeper (`PUT
+/aoe/titles`), which shows them on its approval cards next to the session id: at
+start, on every launch, on every `session.lifecycle.changed` (a rename included)
+and once a minute. Each call replaces the whole list with the titles of the
+sessions AoE lists (not trashed ones), each cut to 128 characters and the whole
+body kept below gatekeeper's 64 KiB, unarchived and newest sessions first.
+
 A session that ends loses its gatekeeper registrations at once instead of
 living out the session expiry. "Ends" means AoE trashed or deleted it: on
 `session.lifecycle.changed` with kind `trashed` or `deleted` the worker revokes

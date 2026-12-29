@@ -93,7 +93,7 @@ func startHostSim(t *testing.T, values map[string]string) *hostSim {
 	conn := jsonrpc.NewConn(workerOutW)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx, cancel := context.WithCancel(context.Background())
-	svc, _ := wire(conn, func(string) string { return "" }, logger)
+	svc, _, _ := wire(conn, func(string) string { return "" }, logger)
 	svc.After = func(time.Duration) <-chan time.Time { // reconnect at once
 		c := make(chan time.Time, 1)
 		c <- time.Now()

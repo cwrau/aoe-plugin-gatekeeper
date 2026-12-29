@@ -216,3 +216,7 @@ func (c *Client) Revoke(ctx context.Context, id string) error {
 	}
 	return err
 }
+
+func (c *Client) SetTitles(ctx context.Context, titles map[string]string) error {
+	return c.do(ctx, "PUT", "/aoe/titles", titles, nil)
+}
