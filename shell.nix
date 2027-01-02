@@ -1,5 +1,5 @@
 {
-  pkgs ? import (fetchTarball "https://github.com/NixOS/nixpkgs/archive/23bf3288d87fd6d46b0f2ef6e7050b770839f5d6.tar.gz") { },
+  pkgs ? import (fetchTarball "https://github.com/NixOS/nixpkgs/archive/11059ad89cac3bcc4be50a035eeceb52e0545eec.tar.gz") { },
 }:
 pkgs.mkShellNoCC {
   packages = [ pkgs.playwright-test ];
